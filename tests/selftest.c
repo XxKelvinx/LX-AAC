@@ -111,6 +111,19 @@ int main(int argc, char** argv) {
             const double lk = (double)p.n * 8 * 48 / 1024 / (double)p.packets;
             CHECK(fabs(lk - 128) < 13, "live bitrate %.1f instead of 128", lk);
             free(p.d); free(q.d); free(r.d);
+            c.bitrate = 96000;                              /* attacks where the slow mode plans across several portions */
+            for (uint32_t s = 3; s < 5; ++s) {
+                seed = s;
+                float* y = test_signal(48000, 2, n);
+                p = live(&c, y, n, 1024); q = live(&c, y, n, 40000); r = live(&c, y, n, n);
+                CHECK(p.n == q.n && !memcmp(p.d, q.d, p.n) && p.n == r.n && !memcmp(p.d, r.d, p.n), "live output depends on the block size");
+                free(p.d); free(q.d); free(r.d); free(y);
+            }
+            float* y = malloc(sizeof *y * 2 * 48000);       /* far too loud, but finite */
+            if (!y) return 2;
+            for (int t = 0; t < 2 * 48000; ++t) y[t] = 250.0f * (float)sin(6.283185 * 1000 * (t / 2) / 48000.0);
+            CHECK(!lxaac_encode_all(&c, y, 48000, &a, NULL) && fabs((double)a.size * 8 - 96000) < 6000, "far too loud: %zu bytes", a.size);
+            lxaac_stream_free(&a); free(y);
         }
         free(x);
 

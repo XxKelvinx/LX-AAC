@@ -28,13 +28,18 @@ static void bad(flac_ctx *c, const char *what)
     longjmp(c->jb, 1);
 }
 
+/* only for tests with damaged files: lets them get past the checksums */
+#ifdef LXAAC_FUZZ
+#define IGNORE_CRC 1
+#else
+#define IGNORE_CRC 0
+#endif
+
 static uint8_t crc8_tab[256];
 static uint16_t crc16_tab[8][256];     /* slicing by 8: [t][i] = CRC of byte i followed by t zero bytes */
-static int crc_ready;                  /* two threads may fill the tables at once: with the same values */
 
-static void crc_init(void)
+void flac_init(void)
 {
-    if (crc_ready) return;
     for (unsigned i = 0; i < 256; i++) {
         unsigned a = i;
         for (int k = 0; k < 8; k++) a = (a & 0x80U) ? ((a << 1) ^ 0x07U) : (a << 1);
@@ -48,7 +53,6 @@ static void crc_init(void)
             const unsigned x = crc16_tab[t - 1][i];
             crc16_tab[t][i] = (uint16_t)((x << 8) ^ crc16_tab[0][x >> 8]);
         }
-    crc_ready = 1;
 }
 
 static uint8_t crc8(const uint8_t *p, size_t n)
@@ -216,7 +220,7 @@ static int parse_frame_header(const uint8_t *d, size_t avail, const stream_info 
         f->rate = ((uint32_t)d[pos] << 8) | d[pos + 1]; pos += 2;
         if (sr_code == 14) f->rate *= 10U;
     }
-    if (crc8(d, pos) != d[pos]) return 0;
+    if (crc8(d, pos) != d[pos] && !IGNORE_CRC) return 0;
     f->header_bytes = pos + 1;
     f->channels = ch_code < 8 ? ch_code + 1 : 2;
     f->assignment = ch_code < 8 ? 0 : ch_code - 7;
@@ -372,7 +376,7 @@ static void decode_frames(flac_ctx *c, const uint8_t *d, size_t size, size_t pos
         if (br_overrun(&br)) bad(c, "file ends inside a frame");
         const size_t frame_end = br_offset(&br, d);
         if (frame_end > size || size - frame_end < 2) bad(c, "file ends inside a frame");
-        if (crc16(d + pos, frame_end - pos) != (((unsigned)d[frame_end] << 8) | d[frame_end + 1]))
+        if (crc16(d + pos, frame_end - pos) != (((unsigned)d[frame_end] << 8) | d[frame_end + 1]) && !IGNORE_CRC)
             bad(c, "frame checksum mismatch (the file is damaged)");
         pos = frame_end + 2;
 
@@ -380,15 +384,15 @@ static void decode_frames(flac_ctx *c, const uint8_t *d, size_t size, size_t pos
         if (nch == 2) {
             int64_t *a = c->work, *b = c->work + 65536;
             if (f.assignment == 1) {            /* left, side */
-                for (int i = 0; i < n; i++) b[i] = a[i] - b[i];
+                for (int i = 0; i < n; i++) b[i] = (int64_t)(U64(a[i]) - U64(b[i]));
             } else if (f.assignment == 2) {     /* side, right */
-                for (int i = 0; i < n; i++) a[i] = a[i] + b[i];
+                for (int i = 0; i < n; i++) a[i] = (int64_t)(U64(a[i]) + U64(b[i]));
             } else if (f.assignment == 3) {     /* mid, side */
                 for (int i = 0; i < n; i++) {
                     const int64_t sd = b[i];
                     const int64_t md = (int64_t)(U64(a[i]) << 1) | (sd & 1);
-                    a[i] = (md + sd) >> 1;
-                    b[i] = (md - sd) >> 1;
+                    a[i] = (int64_t)(U64(md) + U64(sd)) >> 1;
+                    b[i] = (int64_t)(U64(md) - U64(sd)) >> 1;
                 }
             }
         }
@@ -446,7 +450,6 @@ int flac_decode(const uint8_t *d, size_t size, audio *a)
     a->kind = "FLAC";
     if (!ctx) { snprintf(a->err, sizeof a->err, "out of memory"); return -1; }
     ctx->a = a;
-    crc_init();
     if (setjmp(ctx->jb)) {
         free(ctx->work); free(ctx->out); free(ctx);
         return -1;
@@ -477,6 +480,7 @@ int flac_decode(const uint8_t *d, size_t size, audio *a)
     }
     if (!have_info) bad(ctx, "no STREAMINFO block");
     if (info.bps < 4) bad(ctx, "unsupported sample size");
+    if (!info.rate) bad(ctx, "damaged STREAMINFO block");
     ctx->bytes = info.bps > 16 ? 4 : 2;
     if (info.total) {
         if (info.total > ((uint64_t)1 << 36)) bad(ctx, "damaged STREAMINFO block");
@@ -494,6 +498,8 @@ int flac_decode(const uint8_t *d, size_t size, audio *a)
     a->format = ctx->bytes == 2 ? LXAAC_S16 : LXAAC_S32;
     a->mem = a->pcm = ctx->out;
     a->frames = ctx->n / (size_t)info.channels;
+    const char *mask = tags_get(&a->tag, "WAVEFORMATEXTENSIBLE_CHANNEL_MASK");
+    if (mask) a->mask = (unsigned)strtoul(mask, NULL, 0);
     free(ctx);
     return 0;
 }

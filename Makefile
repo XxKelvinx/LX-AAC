@@ -16,10 +16,12 @@ FLAGS   := -std=c11 -Wall -Wextra -fno-math-errno -fno-trapping-math -fPIC -fvis
 ifeq ($(OS),Windows_NT)
 EXE     := .exe
 LIBS    := -lshell32
+LIBS_PC :=
 LDFLAGS ?= -static
 FLAGS   := $(filter-out -fPIC,$(FLAGS))
 else
 LIBS    := -lm -pthread
+LIBS_PC := $(LIBS)
 FLAGS   += -pthread
 endif
 
@@ -44,12 +46,20 @@ all: $(BUILD)/lxaac$(EXE) $(BUILD)/liblxaac.a
 $(BUILD):
 	mkdir -p $(BUILD)
 
+# "make" builds everything again when the compiler or its switches changed; "make install" takes what is there
+ifeq (,$(filter-out all,$(MAKECMDGOALS)))
+RECHECK := FORCE
+endif
+CONFIG  := $(CC) $(FLAGS) $(CFLAGS) / $(CORES)
+$(BUILD)/config: $(RECHECK) | $(BUILD)
+	@test "`cat $@ 2>/dev/null`" = '$(CONFIG)' || echo '$(CONFIG)' > $@
+
 $(BUILD)/core_sse2.o: FLAGS += -msse2
 $(BUILD)/core_avx2.o: FLAGS += -mavx2 -mfma -mbmi -mbmi2
 
-$(BUILD)/%.o: src/%.c $(wildcard src/*.h src/core/*) include/lxaac.h | $(BUILD)
+$(BUILD)/%.o: src/%.c $(wildcard src/*.h src/core/*) include/lxaac.h $(BUILD)/config | $(BUILD)
 	$(CC) $(FLAGS) $(CFLAGS) -c $< -o $@
-$(BUILD)/cli_%.o: cli/%.c cli/cli.h include/lxaac.h src/threads.h | $(BUILD)
+$(BUILD)/cli_%.o: cli/%.c cli/cli.h include/lxaac.h src/threads.h $(BUILD)/config | $(BUILD)
 	$(CC) $(FLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/liblxaac.a: $(LIB_OBJ)
@@ -63,8 +73,9 @@ $(BUILD)/selftest$(EXE): tests/selftest.c $(BUILD)/liblxaac.a
 test: $(BUILD)/selftest$(EXE)
 	$(BUILD)/selftest$(EXE)
 
-$(BUILD)/lxaac.pc: lxaac.pc.in | $(BUILD)
-	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@VERSION@|$(VERSION)|' $< > $@
+$(BUILD)/lxaac.pc: lxaac.pc.in FORCE | $(BUILD)
+	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@LIBDIR@|$${prefix}/lib|' -e 's|@INCLUDEDIR@|$${prefix}/include|' \
+	    -e 's|@LIBS_PRIVATE@|$(LIBS_PC)|' -e 's|@VERSION@|$(VERSION)|' $< > $@
 
 install: all $(BUILD)/lxaac.pc
 	mkdir -p $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/lib/pkgconfig $(DESTDIR)$(PREFIX)/include
@@ -76,4 +87,4 @@ install: all $(BUILD)/lxaac.pc
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test install clean
+.PHONY: all test install clean FORCE

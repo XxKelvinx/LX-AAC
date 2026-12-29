@@ -132,8 +132,10 @@ static char* text(const char* fmt, ...) {
     return s;
 }
 
-static uint8_t* read_all(FILE* f, size_t* n) {
+/* NULL: *err says why */
+static uint8_t* read_all(FILE* f, size_t* n, const char** err) {
     size_t cap = 1 << 20, len = 0;
+    *err = "out of memory";
 #ifdef _WIN32
     if (f != stdin && !_fseeki64(f, 0, SEEK_END)) { const long long z = _ftelli64(f); if (z > 0) cap = (size_t)z + 1; _fseeki64(f, 0, SEEK_SET); }
 #else
@@ -151,6 +153,7 @@ static uint8_t* read_all(FILE* f, size_t* n) {
         if (!r) break;
         len += r;
     }
+    if (d && ferror(f)) { *err = "cannot read the file"; free(d); return NULL; }
     *n = len;
     return d;
 }
@@ -158,7 +161,7 @@ static uint8_t* read_all(FILE* f, size_t* n) {
 /* ------------------------------------------------------------------ list of files */
 
 typedef struct { char *in, *out; } work_item;
-typedef struct { work_item* v; int n, cap; } list;
+typedef struct { work_item* v; int n, cap, unread; } list;      /* unread: folders that could not be opened */
 
 static void list_add(list* l, char* in) {
     if (l->n == l->cap) {
@@ -177,16 +180,19 @@ static int is_audio(const char* n) {
 }
 static int by_name(const void* a, const void* b) { return strcmp(((const work_item*)a)->in, ((const work_item*)b)->in); }
 
+static void folder_error(list* l, const char* dir) { fprintf(stderr, "%s: cannot open the folder\n", dir); l->unread++; }
+
 static void add_folder(list* l, const char* dir, int depth) {
     const int first = l->n;
-    if (depth > 32) return;
+    if (depth > 32) { folder_error(l, dir); return; }
 #ifdef _WIN32
     char* pat = text("%s\\*", dir);
     wchar_t* w = wide(pat);
     WIN32_FIND_DATAW fd;
     HANDLE h = w ? FindFirstFileW(w, &fd) : INVALID_HANDLE_VALUE;
+    const DWORD e = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
     free(pat); free(w);
-    if (h == INVALID_HANDLE_VALUE) return;
+    if (h == INVALID_HANDLE_VALUE) { if (e != ERROR_FILE_NOT_FOUND) folder_error(l, dir); return; }      /* not found: an empty drive */
     do {
         char *n = narrow(fd.cFileName), *p;
         if (!n || !strcmp(n, ".") || !strcmp(n, "..")) { free(n); continue; }
@@ -198,7 +204,7 @@ static void add_folder(list* l, const char* dir, int depth) {
     FindClose(h);
 #else
     DIR* d = opendir(dir);
-    if (!d) return;
+    if (!d) { folder_error(l, dir); return; }
     for (struct dirent* e; (e = readdir(d)) != NULL; ) {
         struct stat s;
         if (e->d_name[0] == '.') continue;
@@ -277,13 +283,14 @@ static int encode_file(options* o, const work_item* it, int threads) {
 
     FILE* f = strcmp(in, "-") ? open_file(in, "rb") : stdin;
     size_t size = 0;
+    const char* why;
 #ifdef _WIN32
     if (f == stdin) _setmode(_fileno(stdin), _O_BINARY);
 #endif
     if (!f) { report(o, 1, "%s: cannot open the file", show); return -1; }
-    uint8_t* d = read_all(f, &size);
+    uint8_t* d = read_all(f, &size, &why);
     if (f != stdin) fclose(f);
-    if (!d) { report(o, 1, "%s: out of memory", show); return -1; }
+    if (!d) { report(o, 1, "%s: %s", show, why); return -1; }
     audio a;
     if (audio_decode(d, size, &a)) {
         report(o, 1, "%s: %s%s", show, a.err, strstr(a.err, "not a WAV") ? "\n  Convert it with ffmpeg first:  ffmpeg -i INPUT -f wav - | lxaac - -o OUTPUT.m4a" : "");
@@ -311,7 +318,12 @@ static int encode_file(options* o, const work_item* it, int threads) {
     if (e) { report(o, 1, "%s: %s", show, lxaac_strerror(e)); audio_free(&a); return -1; }
 
     if (o->no_tags) tags_free(&a.tag);
-    for (int i = 0; i < o->set.n; ++i) tags_set(&a.tag, o->set.t[i].key, o->set.t[i].value);
+    for (int i = 0; i < o->set.n; ++i) {
+        const char* k = o->set.t[i].key;
+        tags_set(&a.tag, k, o->set.t[i].value);
+        if (!strcmp(k, "ALBUMARTIST")) tags_set(&a.tag, "ALBUM ARTIST", "");       /* other names of the same tag */
+        if (!strcmp(k, "DATE")) tags_set(&a.tag, "YEAR", "");
+    }
     if (o->set.cover) { free(a.tag.cover); a.tag.cover = NULL; tags_cover(&a.tag, o->set.cover, o->set.cover_size); }
 
     /* written under another name first, so a broken file never looks like a finished one */
@@ -391,7 +403,8 @@ static int run(int argc, char** argv) {
         else if (!strcmp(a, "--cpu")) { if (!lxaac_set_cpu(x)) { fprintf(stderr, "--cpu %s: not available here\n", x); return 2; } }
         else if (!strcmp(a, "--cover")) {
             FILE* f = open_file(x, "rb");
-            uint8_t* d = f ? read_all(f, &o->set.cover_size) : NULL;
+            const char* why;
+            uint8_t* d = f ? read_all(f, &o->set.cover_size, &why) : NULL;
             if (f) fclose(f);
             if (!d || !is_image(d, o->set.cover_size)) { fprintf(stderr, "--cover: \"%s\" is not a readable JPEG or PNG file\n", x); return 2; }
             o->set.cover = d;
@@ -424,12 +437,13 @@ static int run(int argc, char** argv) {
         if (output && !out_dir) { w->out = text("%s", output); continue; }
         if (!output && !strcmp(w->in, "-")) { w->out = text("-"); continue; }
         const int stem = (int)(strlen(b) - strlen(extension(b)));
-        if (out_dir) w->out = text("%s%s%.*s.m4a", output, IS_SEP(output[strlen(output) - 1]) ? "" : "/", stem, b);
-        else w->out = text("%.*s.m4a", stem, b);
-        for (int j = 0; j < i; ++j) if (!strcmp(o->files.v[j].out, w->out)) {       /* same name twice: keep the extension */
+        const char *dir = out_dir ? output : "", *sep = out_dir && !IS_SEP(output[strlen(output) - 1]) ? "/" : "";
+        w->out = text("%s%s%.*s.m4a", dir, sep, stem, b);
+        for (int j = 0, k = 1; j < i; ) {       /* name taken: keep the extension, then count; "A" and "a" are the same on many systems */
+            if (_stricmp(o->files.v[j].out, w->out)) { ++j; continue; }
             free(w->out);
-            w->out = out_dir ? text("%s%s%s.m4a", output, IS_SEP(output[strlen(output) - 1]) ? "" : "/", b) : text("%s.m4a", b);
-            break;
+            w->out = k == 1 ? text("%s%s%s.m4a", dir, sep, b) : text("%s%s%s (%d).m4a", dir, sep, b, k);
+            ++k; j = 0;
         }
     }
 #ifdef _WIN32
@@ -440,6 +454,7 @@ static int run(int argc, char** argv) {
     if (threads < 1) threads = 1;
     const int jobs = threads < o->files.n ? threads : o->files.n > 0 ? o->files.n : 1;       /* files at the same time */
     o->threads = threads / jobs;
+    flac_init();
     lxa_pool* p = lxa_pool_new(jobs);
     if (!p) { fprintf(stderr, "out of memory\n"); return 1; }
     lxa_parallel(p, o->files.n, 1, task, o);
@@ -455,7 +470,7 @@ static int run(int argc, char** argv) {
     }
     for (int i = 0; i < o->files.n; ++i) { free(o->files.v[i].in); free(o->files.v[i].out); }
     free(o->files.v); tags_free(&o->set);
-    return o->failed || missing ? 1 : 0;
+    return o->failed || missing || o->files.unread ? 1 : 0;
 }
 
 int main(int argc, char** argv) {

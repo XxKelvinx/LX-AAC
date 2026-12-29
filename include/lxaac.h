@@ -18,7 +18,7 @@
  * A whole recording at once hits the bitrate exactly and uses all CPU cores: lxaac_encode_all().
  *
  * There is no global state; encoders are independent of each other and may run in different threads. The output does not
- * depend on the number of threads. */
+ * depend on the number of threads. (Built with LXAAC_NO_THREADS: open the first encoder before other threads do.) */
 #ifndef LXAAC_H
 #define LXAAC_H
 #include <stddef.h>
@@ -64,7 +64,7 @@ typedef struct lxaac_config {
     int sample_rate;
     int channels;       /* 1 mono, 2 stereo, 3 L R C, 4 L R C Cs, 5 L R C Ls Rs, 6 L R C LFE Ls Rs (order of WAV files) */
     int format;         /* enum lxaac_format, default LXAAC_S16 */
-    int bitrate;        /* average bit/s of all channels together; default 64000 per channel */
+    int bitrate;        /* average bit/s of all channels together; default 64000 per channel, 5.1: 320000 */
     float quality;      /* 0: use bitrate. 1 to 5: constant quality with variable bitrate, stereo at 1 about 64, 2 96, 3 128,
                            4 192, 5 256 kbit/s */
     int slow;           /* 1: higher quality at the same bitrate, about four times slower */

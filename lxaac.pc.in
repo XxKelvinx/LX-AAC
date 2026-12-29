@@ -1,10 +1,10 @@
 prefix=@PREFIX@
-libdir=${prefix}/lib
-includedir=${prefix}/include
+libdir=@LIBDIR@
+includedir=@INCLUDEDIR@
 
 Name: lxaac
 Description: AAC-LC encoder
 Version: @VERSION@
 Libs: -L${libdir} -llxaac
-Libs.private: -lm -lpthread
+Libs.private: @LIBS_PRIVATE@
 Cflags: -I${includedir}

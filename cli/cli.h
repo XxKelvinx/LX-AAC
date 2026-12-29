@@ -25,7 +25,7 @@ int is_image(const uint8_t* d, size_t n);                                       
 typedef struct {
     const char* kind;         /* "WAV", "AIFF", "FLAC" */
     int rate, channels, bits, format;      /* format: enum lxaac_format */
-    unsigned mask;            /* speaker mask of a WAV file, 0 unknown */
+    unsigned mask;            /* speaker mask as in WAV files, 0 unknown */
     void* pcm;                /* interleaved */
     size_t frames;
     void* mem;                /* what to free */
@@ -34,6 +34,7 @@ typedef struct {
 } audio;
 int audio_decode(uint8_t* file, size_t size, audio* a);     /* takes over file; 0 = ok, else a->err */
 void audio_free(audio* a);
+void flac_init(void);                                       /* once, before any thread decodes */
 int flac_decode(const uint8_t* d, size_t size, audio* a);
 int audio_resample(audio* a, int rate);                     /* 0 = ok */
 int audio_layout(audio* a);                                 /* speaker order for the encoder; 0 = ok */

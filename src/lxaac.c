@@ -347,7 +347,8 @@ typedef struct { const void* pcm; long long frames; int format, nch; const lxa_c
 
 static const int sample_bytes[4] = {2, 3, 4, 4};
 
-/* n interleaved samples of channel ch -> float, full scale 32768; infinities and NaN become 0 */
+/* n interleaved samples of channel ch -> float, full scale 32768; infinities and NaN become 0. More than 30 times full
+ * scale is clipped, because the energies would leave the range of float. */
 static void convert(const lxa_core* core, int format, const uint8_t* q, int ch, int nch, int n, float* out) {
     const size_t step = (size_t)(sample_bytes[format] * nch);
     if (format == LXAAC_S16 && !((uintptr_t)q & 1)) { core->from_s16((const int16_t*)(const void*)q, ch, nch, n, out); return; }
@@ -356,7 +357,7 @@ static void convert(const lxa_core* core, int format, const uint8_t* q, int ch, 
     case LXAAC_S16: for (int i = 0; i < n; ++i, q += step) { int16_t v; memcpy(&v, q, 2); out[i] = v; } break;
     case LXAAC_S24: for (int i = 0; i < n; ++i, q += step) out[i] = (float)((int32_t)((uint32_t)q[0] << 8 | (uint32_t)q[1] << 16 | (uint32_t)q[2] << 24) >> 8) * (1.0f / 256.0f); break;
     case LXAAC_S32: for (int i = 0; i < n; ++i, q += step) { int32_t v; memcpy(&v, q, 4); out[i] = (float)v * (1.0f / 65536.0f); } break;
-    default: for (int i = 0; i < n; ++i, q += step) { float v; memcpy(&v, q, 4); v *= 32768.0f; out[i] = v > -1e7f && v < 1e7f ? v : 0.0f; } break;
+    default: for (int i = 0; i < n; ++i, q += step) { float v; memcpy(&v, q, 4); v *= 32768.0f; out[i] = v > -1e7f && v < 1e7f ? (v < -1e6f ? -1e6f : v > 1e6f ? 1e6f : v) : 0.0f; } break;
     }
 }
 
@@ -419,7 +420,7 @@ typedef struct { uint8_t* data; size_t len; uint32_t size[CHUNK]; } chunk;
 
 typedef struct {
     setup s;
-    int T, nchunk, step, bad;
+    int T, nchunk, step;
     worker* k;
     float* be[MAX_ELEMENTS];
     float (*cost[MAX_ELEMENTS])[4];
@@ -469,7 +470,7 @@ static void t_chunk(void* v, int w, int i) {
     size_t len = 0;
     for (int t = t0; t < t1; ++t) { const size_t n = encode_block(&j->s, &j->k[w], t, j->off, j->k[w].buf + len); K->size[t - t0] = (uint32_t)n; len += n; }
     K->data = malloc(len ? len : 1);
-    if (!K->data) { j->bad = 1; return; }
+    if (!K->data) return;                                    /* seen after the stage */
     memcpy(K->data, j->k[w].buf, len);
     K->len = len;
 }
@@ -503,7 +504,7 @@ int lxaac_encode_all(const lxaac_config* cfg, const void* pcm, size_t frames, lx
         j->be[q] = malloc(sizeof(float) * 8 * (size_t)(T + 1));
         ok = ok && e->attack && e->seq && e->grp && j->be[q];
     }
-    if (ns) j->F = alloc64(sizeof(frame) * (size_t)ns * (size_t)nel, &Fraw);
+    if (ns && (SIZE_MAX - 64) / sizeof(frame) / (size_t)nel >= (size_t)ns) j->F = alloc64(sizeof(frame) * (size_t)ns * (size_t)nel, &Fraw);
     j->sbits = calloc((size_t)ns + 1, sizeof(int));
     j->K = calloc((size_t)nchunk, sizeof(chunk));
     j->todo = malloc(sizeof(int) * (size_t)nchunk);
@@ -590,7 +591,7 @@ int lxaac_encode_all(const lxaac_config* cfg, const void* pcm, size_t frames, lx
             j->off = off + d;
         }
         lxa_parallel(pool, m, 1, t_chunk, j);
-        ok = !j->bad;
+        for (int i = 0; i < m; ++i) ok &= j->K[j->todo[i]].data != NULL;
         double add = 0;
         for (int i = 0; i < m; ++i) { got[j->todo[i]] = 1; est += pred[j->todo[i]]; add += 8.0 * (double)j->K[j->todo[i]].len; }
         done += add; ref += add * exp(slope * (off - j->off));
@@ -713,7 +714,7 @@ int lxaac_send(lxaac_encoder* c, const void* pcm, size_t frames) {
     if (!c->nrest) { c->rest = pcm; c->nrest = frames; take(c); pcm = c->rest; frames = c->nrest; c->nrest = 0; if (!frames) return LXAAC_OK; }
     /* the window is full: keep the rest */
     if (frames > ((size_t)-1) / fb / 2 - c->nrest) return LXAAC_ERR_MEMORY;
-    if (c->nrest && c->rest != c->own) memmove(c->own, c->rest, c->nrest * fb);
+    if (c->nrest && c->rest != c->own) { memmove(c->own, c->rest, c->nrest * fb); c->rest = c->own; }
     if ((c->nrest + frames) * fb > c->own_cap) {
         const size_t cap = (c->nrest + frames) * fb * 2;
         uint8_t* t = realloc(c->own, cap);
@@ -764,17 +765,19 @@ int lxaac_receive(lxaac_encoder* c, lxaac_packet* pkt) {
         const int all = end && c->known == c->T;
         if (all && c->planned == c->T) return 0;
         /* window sequences: the fast mode needs the attack of the next block, the slow mode plans 32 at a time */
-        const int t0 = c->planned, t1 = all ? c->T : c->known - (slow ? AHEAD : 1);
-        if (t1 > t0 && (!slow || all || t1 - t0 >= CHUNK)) {
+        /* always the same 32 with the same view ahead, so that it does not matter in which portions the input comes */
+        const int t0 = c->planned, part = slow && c->have / FRAME >= t0 + CHUNK + AHEAD;
+        const int t1 = part ? t0 + CHUNK : all ? c->T : c->known - 1, view = part ? t1 + AHEAD : c->known;
+        if (t1 > t0 && (!slow || all || part)) {
             for (int q = 0; q < nel; ++q) {
                 ectx* e = s->e[q];
                 const int prev = t0 > 0 ? e->seq[t0 - 1] : ONLY_LONG;
                 if (!slow) { sequences(e->attack, e->seq, prev, t0, t1, c->T); continue; }
-                for (int t = t0; t < c->known; ++t) {
+                for (int t = t0; t < view; ++t) {
                     c->cost[t][0] = c->cost[t][1] = c->cost[t][2] = c->cost[t][3] = 0;
-                    if (near_attack(e->attack, t, c->known)) s->core->plan_costs(c->plan[q], c->k.w[q], t, c->off, c->cost[t]);
+                    if (near_attack(e->attack, t, view)) s->core->plan_costs(c->plan[q], c->k.w[q], t, c->off, c->cost[t]);
                 }
-                if (!cheapest_path((const float (*)[4])c->cost, e->attack, e->seq, prev, t0, c->known, c->known)) return LXAAC_ERR_MEMORY;
+                if (!cheapest_path((const float (*)[4])c->cost, e->attack, e->seq, prev, t0, view, view)) return LXAAC_ERR_MEMORY;
                 for (int t = t0; t < t1; ++t) if (e->seq[t] == EIGHT_SHORT) e->grp[t] = s->core->plan_groups(c->plan[q], c->k.w[q], t, c->off);
             }
             c->planned = t1;

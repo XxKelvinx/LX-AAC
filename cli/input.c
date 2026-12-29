@@ -287,13 +287,26 @@ int audio_decode(uint8_t* d, size_t size, audio* a) {
 
 void audio_free(audio* a) { free(a->mem); a->mem = a->pcm = NULL; tags_free(&a->tag); }
 
-/* The encoder wants L R C LFE Ls Rs and its smaller subsets. Quadraphonic sound gets an empty centre, 2.1 becomes 5.1. */
+/* The encoder wants L R C LFE Ls Rs and its smaller subsets L R C, L R C Cs and L R C Ls Rs. Whatever is missing (the centre
+ * of quadraphonic sound, the surround speakers of 2.1) stays silent. */
 int audio_layout(audio* a) {
-    int from[6] = {0, 1, 2, 3, 4, 5}, n = a->channels;
+    static const unsigned usual[7] = {0, 0, 0, 0x7, 0x33, 0x37, 0x3F};
+    static const int8_t place[11] = {0, 1, 2, 3, 4, 5, -1, -1, 6, 4, 5};      /* bits of the mask -> L R C LFE Ls Rs Cs */
+    int at[7] = {-1, -1, -1, -1, -1, -1, -1}, from[6], n = a->channels, bits = 0, ok = 1;
     if (n > 6) return fail(a, "more than 6 channels are not supported (mix down to 5.1 or stereo first)");
-    if (n == 4 && (a->mask == 0 || a->mask == 0x33 || a->mask == 0x603)) { n = 5; from[2] = -1; from[3] = 2; from[4] = 3; }
-    else if (n == 3 && a->mask == 0xB) { n = 6; from[2] = -1; from[3] = 2; from[4] = from[5] = -1; }
-    else return 0;
+    if (n < 3) return 0;
+    for (unsigned m = a->mask; m; m &= m - 1) ++bits;
+    const unsigned mask = bits == n ? a->mask : usual[n];
+    for (int i = 0, c = 0; i < 32; ++i) if (mask >> i & 1) {
+        if (i > 10 || place[i] < 0 || at[place[i]] >= 0) ok = 0; else at[place[i]] = c;
+        ++c;
+    }
+    if (!ok || at[0] < 0 || at[1] < 0 || (at[6] >= 0 && (at[3] >= 0 || at[4] >= 0 || at[5] >= 0)))
+        return fail(a, "AAC does not have this speaker layout (convert to 5.1 or stereo first)");
+    n = at[3] >= 0 ? 6 : at[4] >= 0 || at[5] >= 0 ? 5 : at[6] >= 0 ? 4 : 3;
+    for (int c = 0; c < n; ++c) from[c] = n == 6 || c < 3 ? at[c] : n == 5 ? at[c + 1] : at[6];
+    for (int c = 0; c < n; ++c) ok &= from[c] == c;
+    if (ok && n == a->channels) return 0;
     const size_t b = a->format == LXAAC_S16 ? 2 : a->format == LXAAC_S24 ? 3 : 4, in = b * (size_t)a->channels;
     uint8_t *o = calloc(a->frames, b * (size_t)n), *q = o;
     if (!o) return fail(a, "out of memory");
@@ -317,7 +330,9 @@ int audio_resample(audio* a, int rate) {
     int taps = (int)ceil((110 - 8) / (2.285 * 2 * 3.14159265358979323846 * (stop - pass) / a->rate));
     taps = (taps + 15) & ~7;
     if ((double)L * taps > 5e7) return fail(a, "unusual sample rate; please convert to 44100 or 48000 Hz first");
-    const size_t out = (size_t)(((uint64_t)a->frames * (uint64_t)L + (uint64_t)M - 1) / (uint64_t)M);
+    const uint64_t out64 = ((uint64_t)a->frames * (uint64_t)L + (uint64_t)M - 1) / (uint64_t)M, most = SIZE_MAX / 2 / sizeof(float);
+    if (out64 > most / (uint64_t)nch || a->frames > most - 2 * (size_t)taps) return fail(a, "out of memory");
+    const size_t out = (size_t)out64;
     float *co = malloc(sizeof(float) * (size_t)L * (size_t)taps), *x = calloc(a->frames + 2 * (size_t)taps, sizeof(float)), *o = malloc(sizeof(float) * out * (size_t)nch);
     if (!co || !x || !o) { free(co); free(x); free(o); return fail(a, "out of memory"); }
     const double i0 = bessel0(beta), half = taps / 2.0;
