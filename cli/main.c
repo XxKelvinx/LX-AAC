@@ -160,7 +160,7 @@ static uint8_t* read_all(FILE* f, size_t* n, const char** err) {
 
 /* ------------------------------------------------------------------ list of files */
 
-typedef struct { char *in, *out; } work_item;
+typedef struct { char *in, *out; int next; } work_item;       /* next: number for the next file that wants this name */
 typedef struct { work_item* v; int n, cap, unread; } list;      /* unread: folders that could not be opened */
 
 static void list_add(list* l, char* in) {
@@ -169,7 +169,7 @@ static void list_add(list* l, char* in) {
         l->v = realloc(l->v, sizeof *l->v * (size_t)l->cap);
         if (!l->v) { fprintf(stderr, "out of memory\n"); exit(1); }
     }
-    l->v[l->n].in = in; l->v[l->n++].out = NULL;
+    l->v[l->n].in = in; l->v[l->n].next = 2; l->v[l->n++].out = NULL;
 }
 static const char* base_name(const char* p) { const char* b = p; for (; *p; ++p) if (IS_SEP(*p)) b = p + 1; return b; }
 static const char* extension(const char* p) { const char* e = strrchr(base_name(p), '.'); return e ? e : ""; }
@@ -251,6 +251,17 @@ static int add_input(list* l, const char* name) {
 #endif
     fprintf(stderr, "%s: file not found\n", name);
     return 0;
+}
+
+/* Names of the output in a hash table. "A" and "a" count as the same, because they are on many systems. Returns the file
+ * that has the name, or -1; then *slot is the place for it. */
+static int find_name(const list* l, const int* table, size_t mask, const char* name, size_t* slot) {
+    uint32_t h = 2166136261u;
+    for (const char* c = name; *c; ++c) h = (h ^ (uint8_t)(*c >= 'A' && *c <= 'Z' ? *c + 32 : *c)) * 16777619u;
+    size_t p = h & mask;
+    for (; table[p] >= 0; p = (p + 1) & mask) if (!_stricmp(l->v[table[p]].out, name)) return table[p];
+    *slot = p;
+    return -1;
 }
 
 /* ------------------------------------------------------------------ one file */
@@ -431,6 +442,11 @@ static int run(int argc, char** argv) {
     if (output && !out_dir && strcmp(output, "-") && _stricmp(extension(output), ".m4a") && _stricmp(extension(output), ".mp4") && _stricmp(extension(output), ".aac")) {
         fprintf(stderr, "-o: the name must end in .m4a or .aac\n"); return 2;
     }
+    size_t names = 16, slot = 0;
+    while (names < 2 * (size_t)o->files.n) names *= 2;
+    int* table = malloc(names * sizeof *table);
+    if (!table) { fprintf(stderr, "out of memory\n"); return 1; }
+    for (size_t i = 0; i < names; ++i) table[i] = -1;
     for (int i = 0; i < o->files.n; ++i) {
         work_item* w = &o->files.v[i];
         const char *n = strcmp(w->in, "-") ? w->in : "stdin", *b = out_dir ? base_name(n) : n;
@@ -439,13 +455,18 @@ static int run(int argc, char** argv) {
         const int stem = (int)(strlen(b) - strlen(extension(b)));
         const char *dir = out_dir ? output : "", *sep = out_dir && !IS_SEP(output[strlen(output) - 1]) ? "/" : "";
         w->out = text("%s%s%.*s.m4a", dir, sep, stem, b);
-        for (int j = 0, k = 1; j < i; ) {       /* name taken: keep the extension, then count; "A" and "a" are the same on many systems */
-            if (_stricmp(o->files.v[j].out, w->out)) { ++j; continue; }
+        if (find_name(&o->files, table, names - 1, w->out, &slot) >= 0) {        /* taken: keep the extension, then count */
             free(w->out);
-            w->out = k == 1 ? text("%s%s%s.m4a", dir, sep, b) : text("%s%s%s (%d).m4a", dir, sep, b, k);
-            ++k; j = 0;
+            w->out = text("%s%s%s.m4a", dir, sep, b);
+            const int first = find_name(&o->files, table, names - 1, w->out, &slot);
+            for (int j = first; j >= 0; j = find_name(&o->files, table, names - 1, w->out, &slot)) {
+                free(w->out);
+                w->out = text("%s%s%s (%d).m4a", dir, sep, b, o->files.v[first].next++);
+            }
         }
+        table[slot] = i;
     }
+    free(table);
 #ifdef _WIN32
     _setmode(_fileno(stdout), _O_BINARY);
 #endif

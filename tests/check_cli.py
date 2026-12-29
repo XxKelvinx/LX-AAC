@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """The program around the encoder: speaker layouts, names of the output, tags, damaged and unusual input.
 python tests/check_cli.py build/lxaac   (needs nothing else)"""
-import os, random, struct, subprocess, sys, tempfile
+import os, random, struct, subprocess, sys, tempfile, time
 
 EXE = os.path.abspath(sys.argv[1])
 bad = 0
@@ -89,6 +89,13 @@ with tempfile.TemporaryDirectory() as d:
         open(p(f"D{i}", "01.wav" if i < 3 else "01.flac"), "wb").write(wav([SP[i]]) if i < 3 else flac([SP[i]]))
     r = run(p("D0"), p("D1"), p("D2"), p("D3"), "-o", p("out"), "--threads", "4")
     check(r.returncode == 0 and sorted(os.listdir(p("out"))) == ["01.flac.m4a", "01.m4a", "01.wav (2).m4a", "01.wav.m4a"], "names: " + str(sorted(os.listdir(p("out")))))
+    os.mkdir(p("many"))                              # names that are taken in every way, and many of them
+    for i in range(3000):
+        os.mkdir(p("many", str(i)))
+        open(p("many", str(i), ["a.wav", "A.WAV", "a.wav (2).wav"][i % 3]), "wb").write(b"no audio")
+    t = time.time()
+    r = run(p("many"), "-o", p("out3"))
+    check(time.time() - t < 60 and b"3000 of 3000" not in r.stderr and b"3000 failed" in r.stderr, "3000 files with the same name")
     check(len({open(p("out", n), "rb").read() for n in os.listdir(p("out"))}) == 4, "every file its own content")
 
     open(p("t.flac"), "wb").write(flac([L], ["TITLE=One", "ALBUM ARTIST=Somebody", "YEAR=1999"]))
