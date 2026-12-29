@@ -16,7 +16,7 @@ static uint32_t seed = 1;
 static double rnd(void) { seed = seed * 1664525u + 1013904223u; return (double)(int32_t)seed / 2147483648.0; }
 
 /* Something like music: tones, noise, attacks, a quiet passage */
-static float* signal(int rate, int ch, size_t n) {
+static float* test_signal(int rate, int ch, size_t n) {
     float* x = malloc(sizeof *x * (n * (size_t)ch + 1));
     double lp[8] = {0};
     if (!x) exit(2);
@@ -86,7 +86,7 @@ int main(int argc, char** argv) {
         static double size_c[2];
         const size_t n = 48000 * 6;
         seed = 1;
-        float* x = signal(48000, 2, n);
+        float* x = test_signal(48000, 2, n);
         for (int slow = 0; slow < 2; ++slow) {
             if (part >= 0 && part != slow) continue;
             lxaac_config c;
@@ -119,7 +119,7 @@ int main(int argc, char** argv) {
         for (int r = 0; r < 13; ++r)
             for (int ch = 1; ch <= 6; ++ch) {
                 const size_t len = (size_t)(3000 + 1500 * r + 77 * ch);
-                float* y = signal(rates[r], ch, len);
+                float* y = test_signal(rates[r], ch, len);
                 if (r % 4 == 1) for (size_t i = 0; i < len * (size_t)ch; ++i) y[i] = i % 9 ? (y[i] > 0 ? 1.0f : -1.0f) : (i % 2 ? (float)NAN : (float)INFINITY);     /* full-scale square, broken values */
                 if (r % 4 == 2) memset(y, 0, len * (size_t)ch * sizeof *y);
                 lxaac_config c;
@@ -134,7 +134,7 @@ int main(int argc, char** argv) {
                 free(y);
             }
         for (size_t len = 0; len < 3000; len += 499) {
-            float* y = signal(44100, 2, len);
+            float* y = test_signal(44100, 2, len);
             lxaac_config c;
             lxaac_stream a;
             lxaac_config_init(&c, 44100, 2);
