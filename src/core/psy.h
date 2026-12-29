@@ -1,0 +1,214 @@
+/* SPDX-License-Identifier: MIT */
+/* Psychoacoustics: allowed noise per band, temporal flatness, attack detection. */
+static LXA_ALIGN(32) float tns_cs[TORD][2][56];   /* cos, sin of (i + 1) theta at 4 points per short window */
+
+INL float sum_log2(const float* x, int n) {
+    v8 s = v8_zero();
+    int i = 0;
+    for (; i + 8 <= n; i += 8) s = v8_add(s, v8_log2(v8_load(x + i)));
+    if (i < n) s = v8_add(s, v8_log2(v8_low4(v8_load4(x + i), v8_set1(1.0f))));       /* log2(1) = 0 */
+    return v8_sum(s);
+}
+INL float sum_sq(const float* x, int n) {
+    v8 s = v8_zero();
+    int i = 0;
+    for (; i + 8 <= n; i += 8) { const v8 v = v8_load(x + i); s = v8_fma(v, v, s); }
+    if (i < n) { const v8 v = v8_load4(x + i); s = v8_fma(v, v, s); }
+    return v8_sum(s);
+}
+INL void vec_log2(const float* x, float* y, int n) { for (int i = 0; i < n; i += 8) v8_store(y + i, v8_log2(v8_load(x + i))); }   /* n rounded up to 8 */
+
+/* Allowed noise of one group of bands. lfac: log2 of a factor per band. Tonality from the spectral flatness within the
+ * band (Johnston), spreading on the Bark scale, threshold in quiet. */
+static void psy_bands(chframe* c, int lo, const bandtab* t, const float* lfac) {
+    const int nb = t->nb;
+    LXA_ALIGN(32) float dens[64] = {0};
+    for (int b = 0; b < nb; ++b) dens[b] = c->e[lo + b] / (float)c->blen[lo + b];
+    const v8 eps = v8_set1(1e-9f);
+    for (int b = 0; b < nb; ++b) {
+        const float* x = c->coef + c->boff[lo + b];
+        const int n = c->blen[lo + b];
+        v8 l8 = v8_zero(), a8 = l8, m8 = l8;
+        int i = 0;
+        for (; i + 8 <= n; i += 8) { const v8 v = v8_load(x + i), q = v8_fma(v, v, eps); l8 = v8_add(l8, v8_log2(q)); a8 = v8_add(a8, q); }
+        if (i < n) {
+            const v8 v = v8_load4(x + i), q = v8_fma(v, v, eps);
+            l8 = v8_add(l8, v8_log2(v8_low4(q, v8_set1(1.0f)))); a8 = v8_add(a8, v8_low4(q, v8_zero()));
+        }
+        for (int j = 0; j < nb; j += 8) m8 = v8_fma(v8_load(dens + j), v8_load(t->spread[b] + j), m8);
+        const float lg = v8_sum(l8), ar = v8_sum(a8), mask = v8_sum(m8);
+        float alpha = (lg / (float)n - fast_log2(ar / (float)n)) * (3.0103f / -60.0f);
+        alpha = alpha > 1 ? 1 : alpha < 0 ? 0 : alpha;
+        c->ton[lo + b] = alpha;
+        float off = alpha * (6.0f + t->z[b]) + (1 - alpha) * 4.0f;          /* tone masks noise, noise masks tone: dB */
+        if (off > 29.0f) off = 29.0f;
+        const float thr = mask * fast_exp2(off * -0.33219281f);
+        c->thr[lo + b] = (float)n * (thr > t->ath[b] ? thr : t->ath[b]) * fast_exp2(lfac[b]);
+    }
+}
+
+/* Tonality of a long block: log2(mean / geometric mean) of the line energy in the TNS range, above that of noise */
+static float tonality(const ectx* e, int t) {
+    LXA_ALIGN(32) float z[2056], S[FRAME + 8];
+    float a = 0;
+    int nn = 0;
+    const v8 eps = v8_set1(1e-3f);
+    for (int c = 0; c < e->nch; ++c) {
+        e->read(e->src, e->chan[c], (long long)(t - 1) * FRAME, 2048, z);
+        for (int i = 0; i < 2048; i += 8) v8_store(z + i, v8_mul(v8_load(z + i), v8_load(e->win[ONLY_LONG] + i)));
+        mdct_long(z, S);
+        for (int b = e->tns0; b < e->tns1; ++b) {
+            const int o = e->sfb.lon[b], n = e->sfb.lon[b + 1] - o;
+            v8 s = v8_zero(), g = s;
+            int i = 0;
+            for (; i + 8 <= n; i += 8) { v8 v = v8_load(S + o + i); v = v8_add(v8_mul(v, v), eps); s = v8_add(s, v); g = v8_add(g, v8_log2(v)); }
+            if (i < n) { v8 v = v8_load4(S + o + i); v = v8_add(v8_mul(v, v), eps); s = v8_add(s, v8_low4(v, v8_zero())); g = v8_add(g, v8_log2(v8_low4(v, v8_set1(1.0f)))); }
+            a += (float)n * fast_log2(v8_sum(s) / (float)n) - v8_sum(g); nn += n;
+        }
+    }
+    a = a / (float)(nn ? nn : 1) - 1.83f;
+    return a > 0 ? a : 0;
+}
+
+/* Energy of the first difference (and 1/4 of the second) of 127 samples from m - s p on */
+INL float diff_energy(const float* m) {
+    LXA_ALIGN(32) float tail[24] = {0};
+    v8 s = v8_zero(), h = v8_zero();
+    const v8 two = v8_set1(2.0f);
+    for (int i = 2; i + 8 <= 128; i += 8) {
+        const v8 a = v8_load(m + i), b = v8_load(m + i - 1), d = v8_sub(a, b), q = v8_add(v8_sub(a, v8_mul(two, b)), v8_load(m + i - 2));
+        s = v8_fma(d, d, s); h = v8_fma(q, q, h);
+    }
+    for (int i = 122; i < 128; ++i) { tail[i - 122] = m[i] - m[i - 1]; tail[i - 122 + 8] = m[i] - 2 * m[i - 1] + m[i - 2]; }
+    tail[6] = m[1] - m[0];
+    const v8 a = v8_load(tail), b = v8_load(tail + 8);
+    s = v8_fma(a, a, s); h = v8_fma(b, b, h);
+    return 0.75f * v8_sum(s) + 0.125f * v8_sum(h);
+}
+INL float diff1_energy(const float* m) {
+    LXA_ALIGN(32) float tail[8] = {0};
+    v8 s = v8_zero();
+    for (int i = 1; i + 8 <= 128; i += 8) { const v8 d = v8_sub(v8_load(m + i), v8_load(m + i - 1)); s = v8_fma(d, d, s); }
+    for (int i = 121; i < 128; ++i) tail[i - 121] = m[i] - m[i - 1];
+    const v8 a = v8_load(tail);
+    return v8_sum(v8_fma(a, a, s));
+}
+
+/* Attacks: high-frequency energy in blocks of 128 samples, aligned with the short windows. Mid plus twice the side, so
+ * attacks missing in the mid are seen. */
+static void attack_energy(const ectx* e, int t, float be[8]) {
+    LXA_ALIGN(32) float l[FRAME + 8], r[FRAME + 8];
+    const long long s0 = -576 + 1024LL * t;
+    e->read(e->src, e->chan[0], s0, FRAME, l);
+    if (e->nch == 2) {
+        const v8 half = v8_set1(0.5f);
+        e->read(e->src, e->chan[1], s0, FRAME, r);
+        for (int i = 0; i < FRAME; i += 8) {
+            const v8 a = v8_load(l + i), b = v8_load(r + i);
+            v8_store(l + i, v8_mul(half, v8_add(a, b))); v8_store(r + i, v8_mul(half, v8_sub(a, b)));
+        }
+    }
+    for (int w = 0; w < 8; ++w) {
+        be[w] = diff_energy(l + 128 * w);
+        if (e->nch == 2) be[w] += 0.75f * 2 * diff1_energy(r + 128 * w);
+    }
+}
+
+/* First window of block t with an attack, or -1: three times the average of the last eight. Tones need the resolution of
+ * long blocks, so there the attack must be stronger. The slow mode only collects candidates here. */
+static int attack_window(const ectx* e, const float* be, int t) {
+    float ton = -1;
+    for (int j = 8 * t; j < 8 * t + 8; ++j) {
+        if (be[j] <= 2e5f) continue;
+        float avg = 0;
+        for (int k = 1; k <= 8 && k <= j; ++k) avg += be[j - k];
+        const float th = (e->p.slow ? 2.5f : 3.0f) * avg / 8;
+        if (be[j] <= th) continue;
+        if (!e->p.slow) {
+            if (ton < 0) ton = tonality(e, t);
+            if (be[j] <= th * fast_exp2(2.5f * ton)) continue;
+        }
+        return j - 8 * t;
+    }
+    return -1;
+}
+
+/* Eight windows of 256 samples from z on, hop apart, times the short window, side by side (lane = window) */
+INL void load_short(const ectx* e, const float* z, int hop, float scale, int nw, v8* v) {
+    const v8 sc = v8_set1(scale);
+    for (int i = 0; i < 256; i += 8) {
+        for (int w = 0; w < 8; ++w) v[i + w] = w < nw ? v8_load(z + hop * w + i) : v8_zero();
+        v8_transpose(v + i);
+        for (int k = 0; k < 8; ++k) v[i + k] = v8_mul(v[i + k], v8_mul(sc, v8_set1(e->ws[i + k])));
+    }
+}
+
+/* Temporal flatness per band of a long block, 0..1: geometric over arithmetic mean of the band energy in 14 short
+ * windows, weighted by the long window, after temporal masking (decay about 5 dB per 2.7 ms, 10 dB ahead). Small = the
+ * band fluctuates; noise spread over the whole block is then exposed in the quiet moments (smearing, pre-echo). */
+static void time_flatness(const ectx* e, wctx* w, int seq, float* tf) {
+    v8 vz[256], vX[2][128], E[16][8];                  /* E[window][band / 8] */
+    load_short(e, w->z + 64, 128, 1.0f, 8, vz);
+    mdct_short8(vz, vX[0]);
+    load_short(e, w->z + 64 + 1024, 128, 1.0f, 6, vz);
+    mdct_short8(vz, vX[1]);
+    for (int h = 0; h < 2; ++h) for (int k = 0; k < 128; ++k) { const v8 q = v8_mul(vX[h][k], vX[h][k]); vX[h][k] = q; if (w->plan) v8_store(w->vX[h][k], q); }
+    const int nb = e->maxL;
+    for (int b = 0; b < nb; b += 8)
+        for (int h = 0; h < 2; ++h) {
+            v8 q[8];
+            for (int j = 0; j < 8; ++j) {
+                v8 s = v8_set1(1e-3f);
+                if (b + j < nb) for (int k = e->flo[b + j]; k < e->fhi[b + j]; ++k) s = v8_add(s, vX[h][k]);
+                q[j] = s;
+            }
+            v8_transpose(q);
+            for (int j = 0; j < 8; ++j) E[8 * h + j][b / 8] = q[j];
+        }
+    const float* wg = e->fw[seq];
+    const v8 dec = v8_set1(0.3f), pre = v8_set1(0.1f);
+    for (int b = 0; b < nb; b += 8) {
+        const int B = b / 8;
+        LXA_ALIGN(32) float ge[8], ar[8];
+        v8 g = v8_zero(), a = g, m = g;
+        for (int k = 0; k < 14; ++k) {
+            m = v8_max(E[k][B], v8_mul(dec, m));
+            if (k < 13) m = v8_max(m, v8_mul(pre, E[k + 1][B]));
+            v8_store(w->tenv[w->c][k] + b, m);
+            a = v8_fma(v8_set1(wg[k]), m, a);
+            g = v8_fma(v8_set1(wg[k]), v8_log2(m), g);
+        }
+        v8_store(ge, g); v8_store(ar, a);
+        for (int j = 0; j < 8 && b + j < nb; ++j) {
+            const float f = fast_exp2(ge[j]) / ar[j] * (1.0f / 0.85f);   /* 0.85: expected for stationary noise */
+            tf[b + j] = f > 1 ? 1 : f;
+        }
+    }
+}
+
+/* Temporal flatness (log2, <= 0) of the masking course within a group of short windows */
+static void group_flatness(const ectx* e, const float* spec, int w0, int nw, float* lfl) {
+    const bandtab* bt = &e->bt[1];
+    const int nb = bt->nb;
+    float m[8][64], prev[64] = {0};
+    for (int k = 0; k < nw; ++k) {
+        LXA_ALIGN(32) float d[64] = {0};
+        for (int b = 0; b < nb; ++b) { const int lo = e->sfb.sh[b], len = e->sfb.sh[b + 1] - lo; d[b] = sum_sq(spec + 128 * (w0 + k) + lo, len) / (float)len; }
+        for (int b = 0; b < nb; ++b) {
+            v8 v = v8_zero();
+            for (int j = 0; j < nb; j += 8) v = v8_fma(v8_load(d + j), v8_load(bt->spread[b] + j), v);
+            m[k][b] = bt->ath[b] + v8_sum(v);
+        }
+    }
+    for (int b = 0; b < nb; ++b) {
+        float ar = 0, ge = 0;
+        for (int k = 0; k < nw; ++k) {
+            float v = m[k][b];
+            if (0.3f * prev[b] > v) v = 0.3f * prev[b];
+            if (k + 1 < nw && 0.1f * m[k + 1][b] > v) v = 0.1f * m[k + 1][b];
+            prev[b] = v; ar += v; ge += fast_log2(v);
+        }
+        const float l = ge / (float)nw - fast_log2(ar / (float)nw) + (nw > 1 ? 0.15f : 0.0f);
+        lfl[b] = l < 0 ? l : 0;
+    }
+}

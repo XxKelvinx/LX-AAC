@@ -1,0 +1,119 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  # every platform with its own compiler
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --config Release
+      - run: ctest --test-dir build -C Release --output-on-failure
+
+  # the files of a release
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: linux-x64 }
+          - { os: ubuntu-24.04-arm, name: linux-arm64 }
+          - { os: macos-latest, name: macos }
+          - { os: windows-latest, name: win64 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Names
+        run: |
+          v=$(sed -n 's/^#define LXAAC_VERSION "\(.*\)"/\1/p' include/lxaac.h)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$v" ]; then echo "tag $GITHUB_REF_NAME, but version $v"; exit 1; fi
+          echo "DIR=lxaac-$v-${{ matrix.name }}" >> "$GITHUB_ENV"
+          mkdir -p out
+
+      - name: Linux (static, runs on every distribution)
+        if: runner.os == 'Linux'
+        run: |
+          make -j4 LDFLAGS="-static -s"
+          make test LDFLAGS=-static
+          mkdir -p "$DIR/lib" "$DIR/include"
+          cp build/lxaac README.md LICENSE "$DIR/"
+          cp build/liblxaac.a "$DIR/lib/"
+          cp include/lxaac.h "$DIR/include/"
+          tar --owner=0 --group=0 -czf "out/$DIR.tar.gz" "$DIR"
+
+      - name: macOS (Apple Silicon and Intel in one file)
+        if: runner.os == 'macOS'
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          cmake --build build -j4
+          ctest --test-dir build --output-on-failure
+          lipo -info build/lxaac
+          mkdir -p "$DIR/lib" "$DIR/include"
+          cp build/lxaac README.md LICENSE "$DIR/"
+          cp build/liblxaac.a "$DIR/lib/"
+          cp include/lxaac.h "$DIR/include/"
+          tar -czf "out/$DIR.tar.gz" "$DIR"
+
+      - name: Windows program (GCC)
+        if: runner.os == 'Windows'
+        run: |
+          gcc --version | head -1
+          mingw32-make -j4 LDFLAGS="-static -s"
+          mingw32-make test
+          mkdir -p "$DIR"
+          cp build/lxaac.exe README.md "$DIR/"
+          cp LICENSE "$DIR/LICENSE.txt"
+          7z a -tzip "out/$DIR.zip" "$DIR"
+
+      - name: Windows library (Visual C++, needs no runtime)
+        if: runner.os == 'Windows'
+        run: |
+          cmake -B build-dll -DBUILD_SHARED_LIBS=ON -DLXAAC_BUILD_CLI=OFF -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build build-dll --config Release
+          ctest --test-dir build-dll -C Release --output-on-failure
+          d="$DIR-library"
+          mkdir -p "$d/bin" "$d/lib" "$d/include"
+          cp build-dll/Release/lxaac.dll "$d/bin/"
+          cp build-dll/Release/lxaac.lib "$d/lib/"
+          cp include/lxaac.h "$d/include/"
+          cp LICENSE "$d/LICENSE.txt"
+          7z a -tzip "out/$d.zip" "$d"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+
+  # a tag makes a draft; it goes public by hand
+  release:
+    if: github.ref_type == 'tag'
+    needs: [test, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - run: |
+          (cd out && sha256sum *) > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "LX-AAC ${GITHUB_REF_NAME#v}" out/* SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
