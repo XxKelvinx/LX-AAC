@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Feed damaged WAV, AIFF and FLAC files to lxaac: it must finish or report an error, never crash. Best with a program
-built with -fsanitize=address,undefined.   python3 tests/fuzz_inputs.py build/lxaac FILE... [--seconds 40]"""
+built with -fsanitize=address,undefined, and for FLAC files with -DLXAAC_FUZZ, which ignores wrong checksums:
+    make BUILD=fuzz CC=clang CFLAGS="-O1 -g -fsanitize=address,undefined -DLXAAC_FUZZ" LDFLAGS="-fsanitize=address,undefined"
+    python3 tests/fuzz_inputs.py fuzz/lxaac FILE... [--seconds 40]"""
 import os, random, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 

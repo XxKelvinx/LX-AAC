@@ -6,10 +6,10 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 EXE = os.path.abspath(sys.argv[1])
-rng = np.random.default_rng(1)
 
 
 def signal(rate, ch, n):
+    rng = np.random.default_rng([rate, ch, n])       # the same in every run
     t = np.arange(n) / rate
     hit = np.exp(-(t % 0.31) * 40)
     x = [0.15 * np.sin(2 * np.pi * 220 * (c + 1) * t) + 0.08 * np.sin(2 * np.pi * min(1870, rate / 5) * t + c) + 0.25 * hit * np.convolve(rng.uniform(-1, 1, n), [.25, .5, .25], "same") for c in range(ch)]
@@ -41,6 +41,8 @@ def one(case):
         y = np.frombuffer(r.stdout, np.float32).reshape(-1, ch)
         if ext == ".aac":
             y = y[1024:1024 + n]                          # no length in ADTS
+            if len(y) != n:
+                return name, f"{len(y)} samples instead of {n}"
         else:
             t = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", o], capture_output=True).stdout)
             tag, st = t["format"]["tags"], t["streams"][0]

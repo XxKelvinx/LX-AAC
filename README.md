@@ -15,10 +15,10 @@ Windows: drop a file or a whole folder onto `lxaac.exe`. Done.
 Or type:
 
 ```
-lxaac song.flac                 makes song.m4a (128 kbit/s)
-lxaac -b 192 song.flac          better quality, larger file
-lxaac -b 192 MyAlbum            the whole folder
-lxaac -s song.flac              takes about 4 times as long, sounds better at the same size
+lxaac song.flac                 # makes song.m4a (128 kbit/s)
+lxaac -b 192 song.flac          # better quality, larger file
+lxaac -b 192 MyAlbum            # the whole folder
+lxaac -s song.flac              # takes about 4 times as long, sounds better at the same size
 ```
 
 It reads WAV, FLAC and AIFF, any bit depth, mono to 5.1. Title, artist, cover and all other tags are kept. Existing files

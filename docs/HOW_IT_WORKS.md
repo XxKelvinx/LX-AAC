@@ -35,7 +35,8 @@ The variants round differently, so their files are not identical bit by bit, but
 ## Tests
 
 ```
-make test                                               every variant, thread count, sample rate; a few seconds
-python tests/check_ffmpeg.py build/lxaac                decodes with FFmpeg and compares with the input
-python tests/fuzz_inputs.py build/lxaac *.wav *.flac    damaged files must not crash it
+make test                                               # every variant, thread count, sample rate; a few seconds
+python tests/check_cli.py build/lxaac                   # speaker layouts, file names, tags, unusual input
+python tests/check_ffmpeg.py build/lxaac                # decodes with FFmpeg and compares with the input
+python tests/fuzz_inputs.py build/lxaac *.wav *.flac    # damaged files must not crash it
 ```

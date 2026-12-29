@@ -108,6 +108,8 @@ static int lxaac_encode_frame(AVCodecContext *avctx, AVPacket *avpkt,
     lxaac_packet pkt;
     int ret;
 
+    if (!s->enc)            /* reopening after a flush failed */
+        return AVERROR(ENOMEM);
     if (frame) {
         if ((ret = ff_af_queue_add(&s->afq, frame)) < 0)
             return ret;
@@ -128,7 +130,8 @@ static int lxaac_encode_frame(AVCodecContext *avctx, AVPacket *avpkt,
     if ((ret = ff_alloc_packet(avctx, avpkt, pkt.size)) < 0)
         return ret;
     memcpy(avpkt->data, pkt.data, pkt.size);
-    ff_af_queue_remove(&s->afq, avctx->frame_size, avpkt);
+    if ((ret = ff_af_queue_remove(&s->afq, avctx->frame_size, avpkt)) < 0)
+        return ret;
     avpkt->flags   |= AV_PKT_FLAG_KEY;
     *got_packet_ptr = 1;
     return 0;

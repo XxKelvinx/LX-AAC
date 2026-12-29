@@ -9,12 +9,12 @@ permissions:
   contents: read
 
 jobs:
-  # every platform with its own compiler
+  # every platform with its own compiler; macOS is tested in "package", because its machines are scarce
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -50,6 +50,7 @@ jobs:
         run: |
           make -j4 LDFLAGS="-static -s"
           make test LDFLAGS=-static
+          python3 tests/check_cli.py build/lxaac
           mkdir -p "$DIR/lib" "$DIR/include"
           cp build/lxaac README.md LICENSE "$DIR/"
           cp build/liblxaac.a "$DIR/lib/"
@@ -62,6 +63,7 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
           cmake --build build -j4
           ctest --test-dir build --output-on-failure
+          python3 tests/check_cli.py build/lxaac
           lipo -info build/lxaac
           mkdir -p "$DIR/lib" "$DIR/include"
           cp build/lxaac README.md LICENSE "$DIR/"
@@ -75,6 +77,7 @@ jobs:
           gcc --version | head -1
           mingw32-make -j4 LDFLAGS="-static -s"
           mingw32-make test
+          python tests/check_cli.py build/lxaac.exe
           mkdir -p "$DIR"
           cp build/lxaac.exe README.md "$DIR/"
           cp LICENSE "$DIR/LICENSE.txt"
