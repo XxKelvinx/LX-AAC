@@ -99,6 +99,22 @@ A 4-minute song (48 kHz stereo, 128 kbit/s, reading and writing included) on an 
 | one core, `--slow` | 3.1 s | 75 |
 | all cores | 0.08 s | 3000 |
 
+## What it keeps
+
+The same 20 seconds (SHIPU, "DEMON!") at the same real bitrate, made with the default settings of LX-AAC, the AAC-LC mode of
+FAAC and the ABR mode of FFmpeg's own encoder.
+
+**96 kbit/s**
+
+![Spectrograms at 96 kbit/s: original, LX-AAC, FAAC, FFmpeg](docs/images/spectrogram-96k.png)
+
+**128 kbit/s**
+
+![Spectrograms at 128 kbit/s: original, LX-AAC, FAAC, FFmpeg](docs/images/spectrogram-128k.png)
+
+Such pictures show how much of the treble is there and where gaps are, not how it sounds: part of the treble in LX-AAC and FAAC
+is noise of the right loudness instead of the exact original. Let your ears decide.
+
 ## Good to know
 
 - It writes AAC-LC, the kind every device can play. No HE-AAC: below about 64 kbit/s stereo other codecs are the better choice.

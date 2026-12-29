@@ -48,10 +48,10 @@ static const lxa_core* forced;
 
 static void setup_once(void) {
 #if defined(HAVE_X86)
-    int r[4];
-    cpuid(1, r);
-    const int c1 = r[2], d1 = r[3], os = (c1 >> 27 & 1) && (xcr0() & 6) == 6;
-    cpuid(7, r);
+    int r[4], f[4];
+    cpuid(1, f); cpuid(7, r);
+    const int c1 = f[2], d1 = f[3], os = (c1 >> 27 & 1) && (xcr0() & 6) == 6;
+    (void)os; (void)d1;                                      /* a build may leave variants out */
 #if !defined(LXAAC_NO_AVX2)
     if (os && (c1 >> 28 & 1) && (c1 >> 12 & 1) && (r[1] >> 5 & 1) && (r[1] >> 3 & 1) && (r[1] >> 8 & 1)) cores[ncores++] = &lxa_core_avx2;   /* AVX, FMA, AVX2, BMI1, BMI2 */
 #endif
