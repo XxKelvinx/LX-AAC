@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: MIT
+"""Decode what lxaac wrote with ffmpeg and compare it with the input: no decoder messages, exact length, channels in
+place, sensible signal-to-noise ratio, tags.   python tests/check_ffmpeg.py build/lxaac   (needs ffmpeg, ffprobe, numpy)"""
+import json, os, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+import numpy as np
+
+EXE = os.path.abspath(sys.argv[1])
+rng = np.random.default_rng(1)
+
+
+def signal(rate, ch, n):
+    t = np.arange(n) / rate
+    hit = np.exp(-(t % 0.31) * 40)
+    x = [0.15 * np.sin(2 * np.pi * 220 * (c + 1) * t) + 0.08 * np.sin(2 * np.pi * min(1870, rate / 5) * t + c) + 0.25 * hit * np.convolve(rng.uniform(-1, 1, n), [.25, .5, .25], "same") for c in range(ch)]
+    if ch == 6:
+        x[3] = 0.3 * np.sin(2 * np.pi * 50 * t)          # LFE
+    return np.stack(x, 1).astype(np.float32)
+
+
+def ff(args, data=None, level="warning"):
+    return subprocess.run(["ffmpeg", "-v", level, "-nostdin" if data is None else "-y"] + args, input=data, capture_output=True)
+
+
+def one(case):
+    rate, ch, n, args, codec, ext = case
+    name = f"{rate} Hz, {ch} ch, {n} samples, {' '.join(args)}, {codec}{ext}"
+    x = signal(rate, ch, n)
+    with tempfile.TemporaryDirectory() as d:
+        layout = {1: "mono", 2: "stereo", 3: "3.0", 4: "4.0", 5: "5.0", 6: "5.1"}[ch]
+        i, o = f"{d}/in{'.flac' if codec == 'flac' else '.wav'}", f"{d}/out{ext}"
+        r = ff(["-f", "f32le", "-ar", str(rate), "-ch_layout", layout, "-i", "-", "-c:a", codec, "-metadata", "title=Tëst", "-metadata", "track=3", i], x.tobytes())
+        if r.returncode:
+            return name, "ffmpeg cannot make the input: " + r.stderr.decode()[-200:]
+        r = subprocess.run([EXE, i, "-o", o, "--threads", "2"] + args, capture_output=True)
+        if r.returncode:
+            return name, "lxaac: " + r.stderr.decode()
+        r = ff(["-i", o, "-f", "f32le", "-ar", str(rate), "-"], None, "error" if ext == ".aac" else "warning")
+        if r.returncode or r.stderr.strip():
+            return name, "decoder: " + r.stderr.decode()[-300:]
+        y = np.frombuffer(r.stdout, np.float32).reshape(-1, ch)
+        if ext == ".aac":
+            y = y[1024:1024 + n]                          # no length in ADTS
+        else:
+            t = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", o], capture_output=True).stdout)
+            tag, st = t["format"]["tags"], t["streams"][0]
+            if tag.get("title") != "Tëst" or tag.get("track") != "3":
+                return name, "tags: " + str(tag)
+            out = int(st["sample_rate"])
+            if abs(int(st["duration_ts"]) - n * out / rate) > (0 if out == rate else 1):
+                return name, f"length {st['duration_ts']} at {out} Hz instead of {n} at {rate}"
+            # ffmpeg itself does not cut the last packet to its length, not even in its own files
+            if not -2 <= len(y) - n < 1024 * rate / out + 2:
+                return name, f"{len(y)} samples instead of {n}"
+        m = min(len(x), len(y))
+        x, y = x[:m], y[:m]
+        snr = 10 * np.log10((x ** 2).sum(0) / ((x - y) ** 2).sum(0))
+        return name, None if snr.min() > 4 else "signal-to-noise ratio per channel " + str(snr.round(1))
+
+
+cases = [(48000, 2, 48000 * 4 + 17, a, c, e) for a in (["-b", "96"], ["-b", "128", "-s"], ["-q", "3"], ["-b", "256"]) for c in ("pcm_s16le", "pcm_s24le", "flac") for e in (".m4a", ".aac")]
+cases += [(r, ch, 3 * r, ["-b", str(64 * ch)], "pcm_f32le", ".m4a") for r in (44100, 48000) for ch in (1, 2, 3, 4, 5, 6)]
+cases += [(r, 2, 2 * r + 5, [], "pcm_s16le", ".m4a") for r in (32000, 24000, 22050, 16000, 12000, 11025, 8000, 96000, 88200, 192000)]
+cases += [(44100, 2, n, [], "pcm_s16le", ".m4a") for n in (2000, 5000, 44100)]
+bad = 0
+with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 3)) as ex:
+    for name, err in ex.map(one, cases):
+        if err:
+            bad += 1
+            print("FAILED", name, "-", err)
+print(f"{len(cases)} files, {bad} failed")
+sys.exit(bad != 0)
