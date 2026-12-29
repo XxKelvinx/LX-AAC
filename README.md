@@ -101,7 +101,7 @@ A 4-minute song (48 kHz stereo, 128 kbit/s, reading and writing included) on an 
 
 ## What it keeps
 
-The same 20 seconds (SHIPU, "DEMON!") at the same real bitrate, made with the default settings of LX-AAC, the AAC-LC mode of
+Five seconds of music (SHIPU, "DEMON!") at the same real bitrate, made with the default settings of LX-AAC, the AAC-LC mode of
 FAAC and the ABR mode of FFmpeg's own encoder.
 
 **96 kbit/s**
