@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+reviews:
+  profile: chill
+  # generated tables, nothing to review by eye
+  path_filters:
+    - "!src/core/huffman.inc"
+  path_instructions:
+    - path: "src/**"
+      instructions: >
+        AAC-LC encoder in C11 without dependencies. Look for memory errors, integer overflow, undefined behaviour,
+        data races and bitstreams that violate ISO/IEC 14496-3. The code must build with GCC, Clang and Visual C++.
+        src/core/ is compiled once per instruction set (plain C, SSE2, AVX2, NEON) on the vector types of simd.h.
+        The result must not depend on the number of threads. Speed matters: no slower code for style alone.
+    - path: "cli/**"
+      instructions: >
+        Reads WAV, AIFF and FLAC files from unknown sources: check every size and offset that comes from a file.
+    - path: "contrib/ffmpeg/**"
+      instructions: >
+        Wrapper for libavcodec, follows FFmpeg's coding style and encoder API.
