@@ -184,6 +184,17 @@ static int check(audio* a, int bytes, int kind) {
     return 0;
 }
 
+/* Only whole chunks up to the end of the file? Then an empty "data" chunk really is empty. */
+static int only_chunks(const uint8_t* d, size_t size) {
+    while (size >= 8) {
+        for (int i = 0; i < 4; ++i) if (d[i] < 32 || d[i] > 126) return 0;
+        const uint64_t n = le32(d + 4), all = 8 + n + (n & 1);
+        if (all >= size) return 8 + n == size || all == size;
+        d += all; size -= (size_t)all;
+    }
+    return size == 0;
+}
+
 static int wav(uint8_t* d, size_t size, audio* a) {
     const uint32_t riff = le32(d + 4);
     unsigned fmt = 0, align = 0;
@@ -199,7 +210,7 @@ static int wav(uint8_t* d, size_t size, audio* a) {
         uint8_t* c = d + pos;
         if (!memcmp(id, "data", 4) && !data) {                /* written to a pipe: the length may be open */
             if (n == 0xFFFFFFFFu) n = ds64 ? ds64 : avail;
-            else if (n == 0 && (riff == 0 || riff == 0xFFFFFFFFu)) n = avail;
+            else if (n == 0 && (riff == 0 || riff == 0xFFFFFFFFu || !only_chunks(c, size - pos))) n = avail;
             if (n > avail) n = avail;
             data = c; len = n;
         } else {
@@ -321,6 +332,29 @@ static double bessel0(double x) { double s = 1, t = 1; for (int k = 1; k < 60; +
 
 /* Polyphase filter with Kaiser window: flat to 20 kHz (or 0.907 of half the lower rate), images and aliases down by
  * 110 dB. Aliasing is allowed only above the passband, where the encoder has nothing. */
+/* Continue the sound past its end by linear prediction (Burg), so that songs that follow each other without a gap still do
+ * after resampling. x: last known sample, dir: direction, have: number of known samples, n: samples wanted */
+static void extend(float* x, int dir, size_t have, int n) {
+    enum { ORDER = 32, SPAN = 2048 };
+    double f[SPAN], b[SPAN], c[ORDER + 1] = {1}, e = 0;
+    const int len = have < SPAN ? (int)have : SPAN, order = len / 4 < ORDER ? len / 4 : ORDER;
+    for (int i = 0; i < len; ++i) { f[i] = b[i] = x[-dir * (len - 1 - i)]; e += f[i] * f[i]; }
+    if (!(e > 1e-12) || order < 1) return;
+    for (int m = 1; m <= order; ++m) {
+        double num = 0, den = 1e-12 * e, t[ORDER + 1];
+        for (int i = m; i < len; ++i) { num += f[i] * b[i - 1]; den += f[i] * f[i] + b[i - 1] * b[i - 1]; }
+        const double k = -2 * num / den;
+        for (int i = len - 1; i >= m; --i) { const double u = f[i], v = b[i - 1]; f[i] = u + k * v; b[i] = v + k * u; }
+        memcpy(t, c, sizeof t);
+        for (int i = 1; i <= m; ++i) c[i] = t[i] + k * t[m - i];
+    }
+    for (int i = 1; i <= n; ++i) {
+        double s = 0;
+        for (int k = 1; k <= order; ++k) s -= c[k] * x[dir * (i - k)];
+        x[dir * i] = (float)s;
+    }
+}
+
 int audio_resample(audio* a, int rate) {
     if (rate == a->rate) return 0;
     int g = a->rate, h = rate;
@@ -357,6 +391,10 @@ int audio_resample(audio* a, int rate) {
                 v = (float)(int32_t)u * (1.0f / 2147483648.0f);
             }
             x[(size_t)taps + i] = v;
+        }
+        if (a->frames) {
+            extend(x + taps, -1, a->frames, taps / 2);
+            extend(x + (size_t)taps + a->frames - 1, 1, a->frames, taps / 2 + 1);
         }
         size_t n = 0;
         int p = 0;

@@ -81,6 +81,11 @@ check(aac(flac([L, R, A, B]), "-b", "256") == five(L, R, ZERO, A, B), "FLAC layo
 check("speaker layout" in str(aac(wav(SP, 0x707))), "layout 6.0 must be refused")
 check("damaged" in str(aac(flac([L], rate=0))), "FLAC with sample rate 0")
 check(isinstance(aac(wav([L], rate=1000)), bytes), "sample rate 1000")
+w = wav([L, R]); at = w.index(b"data") + 4               # written to a pipe: the length of the audio is not known
+for riff in (0, 8, 60, len(w) - 8, 0x7FFFFFFF, 0xFFFFFFFF):
+    for data in (0, 0x7FFFFFFF, 0xFFFFFFFF):
+        check(aac(w[:4] + struct.pack("<I", riff) + w[8:at] + struct.pack("<I", data) + w[at + 4:]) == aac(w), f"WAV with open length {riff:x} {data:x}")
+check("no audio" in str(aac(w[:at] + bytes(4) + b"LIST" + struct.pack("<I", 4) + b"INFO")), "empty WAV with tags")
 
 with tempfile.TemporaryDirectory() as d:
     p = lambda *a: os.path.join(d, *a)

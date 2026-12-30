@@ -222,6 +222,13 @@ static ectx* make_element(const element* el, const lxaac_config* cfg, int sri, i
     if (e->maxS < 1) e->maxS = 1;
     if (e->lfe) { e->maxL = 1; while (e->sfb.lon[e->maxL + 1] <= 12) ++e->maxL; }      /* the standard allows 12 lines */
     e->coded_bins = (int)((double)lowpass * 2048 / fs);
+    if (cfg->lowpass > 0 && !e->lfe) {                      /* a chosen limit: nearest band of the long blocks, short blocks (bands 3 kHz wide up there) end at the same frequency */
+        if (e->maxL > 1 && e->coded_bins - e->sfb.lon[e->maxL - 1] < e->sfb.lon[e->maxL] - e->coded_bins) --e->maxL;
+        e->coded_bins = e->sfb.lon[e->maxL];
+        const int s = (e->coded_bins + 4) / 8 > 1 ? (e->coded_bins + 4) / 8 : 1;
+        for (e->maxS = 1; e->maxS < e->sfb.nshort && e->sfb.sh[e->maxS] < s; ) ++e->maxS;
+        if (s < e->sfb.sh[e->maxS]) e->cut = s - e->sfb.sh[e->maxS - 1];
+    }
     if (e->coded_bins > 2 * FEAR_CELLS) e->coded_bins = 2 * FEAR_CELLS;
     if (e->coded_bins > FRAME) e->coded_bins = FRAME;
     make_windows(e);

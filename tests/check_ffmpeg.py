@@ -70,5 +70,32 @@ with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 3)) as ex:
         if err:
             bad += 1
             print("FAILED", name, "-", err)
+
+
+def decoded(x, rate, args):                              # 16 bit mono -> what a player gets
+    w = subprocess.run(["ffmpeg", "-v", "error", "-f", "s16le", "-ar", str(rate), "-ac", "1", "-i", "-", "-f", "wav", "-"], input=x.astype("<i2").tobytes(), capture_output=True).stdout
+    with tempfile.TemporaryDirectory() as d:
+        subprocess.run([EXE, "-", "-o", f"{d}/o.m4a", "--quiet"] + args, input=w, check=True)
+        return np.frombuffer(ff(["-i", f"{d}/o.m4a", "-f", "f32le", "-"]).stdout, np.float32).astype(float)
+
+
+def extra(ok, name):
+    global bad
+    if not ok:
+        bad += 1
+        print("FAILED", name)
+
+
+t, cut = np.arange(132300) / 44100, 61234                # a tone cut in two: no click at the seam after resampling
+for rate in (32000, 48000):
+    for part, t0 in ((t[:cut], 0), (t[cut:], cut / 44100)):
+        y = decoded(9000 * np.sin(2 * np.pi * 441.3 * part), 44100, ["-b", "256", "--rate", str(rate)])[:int(len(part) * rate / 44100)]
+        e = np.abs(y - 9000 / 32768 * np.sin(2 * np.pi * 441.3 * (t0 + np.arange(len(y)) / rate)))
+        extra((e[:100] if t0 else e[-100:]).max() < 0.006, f"edge after resampling to {rate} Hz")
+hits = np.random.default_rng(1).normal(0, 1, 132300) * np.where(np.arange(132300) % 8820 < 900, 9000, 60)
+for limit in (12000, 16000, 17000):                       # drum hits: nothing above a chosen limit
+    y = decoded(hits, 44100, ["-b", "64", "--lowpass", str(limit)])
+    e, hz = np.abs(np.fft.rfft(y * np.hanning(len(y)))) ** 2, np.fft.rfftfreq(len(y), 1 / 44100)
+    extra(e[hz > limit + 500].sum() < 1e-3 * e[(hz > limit - 3000) & (hz < limit - 500)].sum(), f"lowpass {limit}")
 print(f"{len(cases)} files, {bad} failed")
 sys.exit(bad != 0)

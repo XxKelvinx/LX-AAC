@@ -97,6 +97,7 @@ typedef struct {
     params p;
     sfb_table sfb;
     int nch, lfe, fs, sri, T, maxL, maxS, coded_bins;
+    int cut;                                    /* short blocks: lines used of the last band, 0 = all */
     int *attack, *seq;                    /* first window with an attack (-1 none), window sequence */
     unsigned char* grp;                   /* slow mode, short blocks: bit w = window w belongs to the group of w - 1 */
     float win[4][2048];                   /* 2 * window per sequence (X = 2 sum z cos(...)); EIGHT_SHORT stays empty */

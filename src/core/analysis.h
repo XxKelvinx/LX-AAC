@@ -135,6 +135,14 @@ static void finish(const ectx* e, const wctx* w, int sh, frame* f) {
     }
 }
 
+/* Short blocks, a chosen lowpass ends inside the last band: the lines above it become zero, the allowed noise shrinks with them */
+static void cut_band(chframe* C, int b, int nw, int keep) {
+    const int len = C->blen[b] / nw;
+    for (int k = 0; k < nw; ++k) memset(C->coef + C->boff[b] + k * len + keep, 0, sizeof(float) * (size_t)(len - keep));
+    C->e[b] = sum_sq(C->coef + C->boff[b], C->blen[b]);
+    C->thr[b] *= (float)keep / (float)len;
+}
+
 /* From the spectra (w->spec) to the finished block */
 static void build_frame(const ectx* e, wctx* w, int seq, int ng, const int* glen, const float* press, frame* f) {
     const params* p = &e->p;
@@ -162,6 +170,7 @@ static void build_frame(const ectx* e, wctx* w, int seq, int ng, const int* glen
                 lg[s] = lfac[s] + (!sh && bt->fc[s] > 1500 ? C->ltf[s] : 0.0f) + 0.5f * fl[s];
             }
             psy_bands(C, g * bt->nb, bt, lg);
+            if (sh && e->cut) cut_band(C, g * bt->nb + bt->nb - 1, glen[g], e->cut);
         }
         memcpy(C->e0, C->e, sizeof C->e); memcpy(C->thr0, C->thr, sizeof C->thr);
     }
