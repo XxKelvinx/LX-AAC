@@ -129,7 +129,7 @@ static int lowpass_auto(double kbps) {                      /* per channel */
     return (int)table(t, 7, kbps);
 }
 static double offset_guess(double kbps) {                   /* per channel, at 48 kHz */
-    static const double t[][2] = {{24, 20}, {32, 0}, {48, -7.1}, {64, -11.6}, {96, -19.5}, {128, -25}, {192, -36}};
+    static const double t[][2] = {{24, 21.2}, {32, 1.2}, {48, -6.4}, {64, -10.9}, {96, -18.8}, {128, -24.3}, {192, -35.3}};
     return table(t, 7, kbps);
 }
 
@@ -145,7 +145,14 @@ static void band_table(bandtab* t, const int16_t* edge, int nb, double hz, doubl
     for (int b = 0; b < nb; ++b) {
         const double f = 0.5 * (edge[b] + edge[b + 1]) * hz;
         t->fc[b] = f; t->z[b] = (float)bark(f); t->ath[b] = (float)(line0dB * pow(10.0, ath_db(f) / 10.0));
-        t->tilt[b] = (float)(tilt * log2(f / 1000.0) / 3.0102999566);        /* log2 of the factor */
+        /* long blocks: 2 dB more precision below 1 kHz, fading out up to 4 kHz; up to 6 dB more for tones, less above 5 kHz */
+        const double dB = 1 / 3.0102999566, low = cells4 || f > 4000 ? 0 : f < 1000 ? 2 : 2 * (4000 - f) / 3000;
+        t->tilt[b] = (float)(dB * (tilt * log2(f / 1000.0) - low));          /* log2 of the factor */
+        t->guard[b] = (float)(dB * 6 * (f < 5000 ? 1 : 5000 / f));
+        int lo = edge[b], hi = edge[b + 1];
+        if ((hi - lo) % 8) hi += 4;
+        while (hi - lo < 32) { if (lo > 0) lo -= 4; hi += 4; }
+        t->tone0[b] = lo; t->tone1[b] = hi < edge[nb] ? hi : edge[nb];
         /* cells of FEAR: half a line in long blocks, four per line in short ones */
         const int c0 = cells4 ? 4 * edge[b] : edge[b] / 2, c1 = cells4 ? 4 * edge[b + 1] : (edge[b + 1] + 1) / 2;
         float w[FEAR_BANDS] = {0};

@@ -85,6 +85,8 @@ typedef struct {                          /* one band layout (long, short) */
     int nb;
     double fc[64];
     float z[64], ath[64], tilt[64], spread[64][64];
+    float guard[64];                      /* a clear tone lowers the allowed noise by this much (log2) */
+    int tone0[64], tone1[64];             /* lines in which to look for tones */
     int erb0[64], nerb[64];
     float werb[64][FEAR_BANDS];
 } bandtab;

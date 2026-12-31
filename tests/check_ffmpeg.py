@@ -97,5 +97,10 @@ for limit in (12000, 16000, 17000):                       # drum hits: nothing a
     y = decoded(hits, 44100, ["-b", "64", "--lowpass", str(limit)])
     e, hz = np.abs(np.fft.rfft(y * np.hanning(len(y)))) ** 2, np.fft.rfftfreq(len(y), 1 / 44100)
     extra(e[hz > limit + 500].sum() < 1e-3 * e[(hz > limit - 3000) & (hz < limit - 500)].sum(), f"lowpass {limit}")
+phase = 2 * np.pi * 466 * t + 0.3 * np.sin(2 * np.pi * 5 * t)      # brass with some noise: the low tones must stay clean
+brass = sum(5000 / k * np.sin(k * phase + k * k) for k in range(1, 25)) + np.random.default_rng(2).normal(0, 300, len(t))
+y = decoded(brass, 44100, ["-b", "48"])[:len(t)] * 32768
+x, e = (np.abs(np.fft.rfft(v * np.hanning(len(t))))[:3000] ** 2 for v in (brass, brass - y))          # up to 1 kHz
+extra(10 * np.log10(x.sum() / e.sum()) > 24, "low tones")
 print(f"{len(cases)} files, {bad} failed")
 sys.exit(bad != 0)

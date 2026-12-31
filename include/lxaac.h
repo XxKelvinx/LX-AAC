@@ -28,7 +28,7 @@
 extern "C" {
 #endif
 
-#define LXAAC_VERSION "1.0.1"
+#define LXAAC_VERSION "1.0.2"
 #define LXAAC_VERSION_INT 0x010001      /* major << 16 | minor << 8 | patch */
 
 #if defined(_WIN32) && defined(LXAAC_BUILD_DLL)

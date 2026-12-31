@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2 (2026-12-31)
+
+- Tonal music (brass, harpsichord, ringing guitars) is cleaner at the same size, most of all below 1 kHz. Low tones were taken
+  for noise there and got too few bits. Thanks to C. R. Helmrich for the hint.
+- `-q` gives tonal music more bits than before; on average the files stay as large as they were.
+
 ## 1.0.1 (2026-12-30)
 
 - `--lowpass` cuts at the same frequency everywhere. In 1.0.0 drum hits kept content up to about 3 kHz above the limit.

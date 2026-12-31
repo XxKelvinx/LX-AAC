@@ -162,12 +162,14 @@ static void build_frame(const ectx* e, wctx* w, int seq, int ng, const int* glen
         C->maxsfb = bt->nb; C->nb = ng * bt->nb;
         layout(C, w->spec[c], sh ? e->sfb.sh : e->sfb.lon, sh, w->w0);
         for (int s = 0; s < C->nb; ++s) C->ltf[s] = 0;
+        float guard[64] = {0};
+        if (!sh) tone_guard(C, bt, guard);
         for (int g = 0, w0 = w->w0; g < ng; w0 += glen[g++]) {
             float lg[64], fl[64] = {0};
             if (sh && p->slow) group_flatness(e, w->spec[c], w0, glen[g], fl);
             for (int s = 0; s < bt->nb; ++s) {
                 if (!sh) { const float l = fast_log2(w->tflat[c][s]); C->ltf[s] = l < 0 ? l : 0.0f; }
-                lg[s] = lfac[s] + (!sh && bt->fc[s] > 1500 ? C->ltf[s] : 0.0f) + 0.5f * fl[s];
+                lg[s] = lfac[s] + guard[s] + (!sh && bt->fc[s] > 1500 ? C->ltf[s] : 0.0f) + 0.5f * fl[s];
             }
             psy_bands(C, g * bt->nb, bt, lg);
             if (sh && e->cut) cut_band(C, g * bt->nb + bt->nb - 1, glen[g], e->cut);

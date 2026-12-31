@@ -4,7 +4,8 @@ Output is plain MPEG-4 AAC-LC. Everything special is in how the encoder decides.
 
 1. **Transform.** MDCT with 1024 or 8 x 128 lines, sine window. An attack detector chooses short windows and groups them
    around the attack; tonal sound needs a stronger attack, because it needs the resolution of the long window.
-2. **Hearing model.** Energy, spreading, tonality and threshold in quiet give the noise each band may have. *FEAR*, taken from
+2. **Hearing model.** Energy, spreading, tonality and threshold in quiet give the noise each band may have. Tones get more
+   precision than noise; to find them among low notes it looks beyond the narrow bands there. *FEAR*, taken from
    the LX-VOXEL codec, shifts it by how much pressure a band has on the ear. Bands that fluctuate within a block get less
    noise, so that nothing smears.
 3. **TNS**, decided by calculation instead of a fixed prediction-gain limit: a filter is used when the bits it saves plus the

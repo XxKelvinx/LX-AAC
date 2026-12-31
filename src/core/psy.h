@@ -47,6 +47,24 @@ static void psy_bands(chframe* c, int lo, const bandtab* t, const float* lfac) {
     }
 }
 
+/* Tones need more precision than the flatness within a band tells: a tone fills most of a band of four lines and looks like
+ * noise there. So this looks at 32 lines or more around each band of a long block. log2(mean / geometric mean) of the line
+ * energy is about 1.8 for noise; above 2.8 it is a tone, from 6.8 on a clear one. guard: log2 of a factor per band, <= 0. */
+static void tone_guard(const chframe* c, const bandtab* t, float* guard) {
+    LXA_ALIGN(32) float en[FRAME + 8], lg[FRAME + 8];
+    for (int i = 0; i < c->boff[t->nb]; i += 8) {
+        const v8 x = v8_load(c->coef + i), q = v8_fma(x, x, v8_set1(100.0f));
+        v8_store(en + i, q); v8_store(lg + i, v8_log2(q));
+    }
+    for (int b = 0; b < t->nb; ++b) {
+        v8 e = v8_zero(), l = e;
+        int i = t->tone0[b];
+        for (; i + 8 <= t->tone1[b]; i += 8) { e = v8_add(e, v8_load(en + i)); l = v8_add(l, v8_load(lg + i)); }
+        const float n = (float)(i - t->tone0[b]), tone = (fast_log2(v8_sum(e) / n) - v8_sum(l) / n - 2.8f) / 4;
+        guard[b] = -t->guard[b] * (tone < 0 ? 0 : tone > 1 ? 1 : tone);
+    }
+}
+
 /* Tonality of a long block: log2(mean / geometric mean) of the line energy in the TNS range, above that of noise */
 static float tonality(const ectx* e, int t) {
     LXA_ALIGN(32) float z[2056], S[FRAME + 8];
