@@ -17,7 +17,7 @@ Output is plain MPEG-4 AAC-LC. Everything special is in how the encoder decides.
 6. **Rate control.** A single number shifts the allowed noise of all bands. For whole recordings it is found on a sample, the rest is
    one pass; live it follows the bits already spent. There is no bit-counting loop per frame, which is a large part of the speed.
 
-`--slow` replaces estimates by real coding costs: mid/side and block lengths by Viterbi search, and three times as many
+`--slow` replaces estimates by real coding costs: mid/side and block lengths by Viterbi search, and more than twice as many
 scalefactors per band.
 
 ## Source

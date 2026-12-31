@@ -150,8 +150,8 @@ static void ms_viterbi(const params* p, wctx* wk, frame* f, double offset_db) {
 
 static NOINL void code_fast(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 7, -3, 0, 0); }
 static NOINL void code_plan(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 8, -2, 1, 0); }
-static NOINL void code_slow(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 24, -6, 1, 0); }
-static NOINL void code_slow_ms(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 24, -6, 1, 1); }
+static NOINL void code_slow(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 18, -6, 1, 0); }
+static NOINL void code_slow_ms(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 18, -6, 1, 1); }
 
 static int frame_bits(const ectx* e, wctx* w, frame* f, double off, qres* r, int final) {
     const params* p = &e->p;

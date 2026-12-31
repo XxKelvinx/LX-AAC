@@ -1,5 +1,9 @@
 # Changelog
 
+## Next version
+
+- `--slow` needs about 8 % less time and sounds the same.
+
 ## 1.0.2 (2026-12-31)
 
 - Tonal music (brass, harpsichord, ringing guitars) is cleaner at the same size, most of all below 1 kHz. Low tones were taken

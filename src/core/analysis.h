@@ -287,7 +287,9 @@ static unsigned char plan_groups(const ectx* e, wctx* w, int t, double off) {
     int cut = 0;
     w->plan = 1;
     for (int c = 0; c < e->nch; ++c) spectrum(e, w, t, c, 1, EIGHT_SHORT);
+    const int a = e->attack[t];
     for (int i = 0; i < 8; ++i) {
+        if (i && a > 0 && abs(i - a) > 1) continue;            /* a split pays off only at the attack */
         float J = 0;
         for (int g = i ? 0 : 1; g < 2; ++g) {                  /* 0..i-1 and i..7; 5 bits: first scalefactor of the group */
             const int gl[8] = {g ? 8 - i : i};
