@@ -129,7 +129,7 @@ static int lowpass_auto(double kbps) {                      /* per channel */
     return (int)table(t, 7, kbps);
 }
 static double offset_guess(double kbps) {                   /* per channel, at 48 kHz */
-    static const double t[][2] = {{24, 21.2}, {32, 1.2}, {48, -6.4}, {64, -10.9}, {96, -18.8}, {128, -24.3}, {192, -35.3}};
+    static const double t[][2] = {{24, 20.8}, {32, 0.8}, {48, -5.3}, {64, -9.6}, {96, -17.5}, {128, -23}, {192, -34}};
     return table(t, 7, kbps);
 }
 
@@ -145,8 +145,8 @@ static void band_table(bandtab* t, const int16_t* edge, int nb, double hz, doubl
     for (int b = 0; b < nb; ++b) {
         const double f = 0.5 * (edge[b] + edge[b + 1]) * hz;
         t->fc[b] = f; t->z[b] = (float)bark(f); t->ath[b] = (float)(line0dB * pow(10.0, ath_db(f) / 10.0));
-        /* long blocks: 2 dB more precision below 1 kHz, fading out up to 4 kHz; up to 6 dB more for tones, less above 5 kHz */
-        const double dB = 1 / 3.0102999566, low = cells4 || f > 4000 ? 0 : f < 1000 ? 2 : 2 * (4000 - f) / 3000;
+        /* long blocks: 3 dB more precision below 1 kHz, fading out up to 4 kHz; up to 6 dB more for tones, less above 5 kHz */
+        const double dB = 1 / 3.0102999566, low = cells4 || f > 4000 ? 0 : f < 1000 ? 3 : (4000 - f) / 1000;
         t->tilt[b] = (float)(dB * (tilt * log2(f / 1000.0) - low));          /* log2 of the factor */
         t->guard[b] = (float)(dB * 6 * (f < 5000 ? 1 : 5000 / f));
         int lo = edge[b], hi = edge[b + 1];
@@ -170,8 +170,16 @@ static void band_table(bandtab* t, const int16_t* edge, int nb, double hz, doubl
     }
     for (int b = 0; b < nb; ++b)
         for (int j = 0; j < nb; ++j) {
-            const double dz = bark(t->fc[b]) - bark(t->fc[j]), db = dz >= 0 ? -7.0 * dz : 20.0 * dz;    /* spreading, dB per Bark */
+            const double dz = bark(t->fc[j]) - bark(t->fc[b]), db = dz >= 0 ? -10.0 * dz : 20.0 * dz;    /* spreading, dB per Bark */
             t->spread[b][j] = db > -60.0 ? (float)pow(10.0, db / 10.0) : 0.0f;
+        }
+    t->nlow = 0;
+    if (!cells4) return;
+    while (t->nlow < nb && t->fc[t->nlow] < 3000 && edge[t->nlow + 1] <= 32) { t->low1[t->nlow] = edge[t->nlow + 1]; ++t->nlow; }
+    for (int i = 0; i < 32; ++i)
+        for (int j = 0; j < 32; ++j) {
+            const double dz = bark((i + 0.5) * hz) - bark((j + 0.5) * hz);
+            t->spread1[i][j] = (float)pow(10.0, dz >= 0 ? -dz : 2.5 * dz);
         }
 }
 
@@ -207,11 +215,11 @@ static params make_params(double kbps, int slow, int nch) {
     p.planning = 0;
     p.calm = (float)(0.5 + 0.5 * u); p.tilt = (float)(2.5 - 0.5 * u);
     p.pns_hz = (float)(10000.0 + 2000.0 * u); p.pns_db = (float)(1.5 + 0.5 * u);
-    p.dens = (float)(0.07 + 0.03 * u);
+    p.dens = (float)(0.05 + 0.03 * u);
     p.ms_thr = p.ms_search ? 0.45f : 0.5f;
-    p.tr_w = slow ? 0.9f : 1.0f; p.xpen = slow ? 4.0f : 1.0f; p.xq = slow ? 0.3f : 0.0f;
+    p.tr_w = slow ? 0.9f : 1.0f; p.xpen = slow ? 4.0f : 1.0f;
     p.short_thr = slow ? 0.7f : 0.6f;
-    p.silence[0] = slow ? 2.82e4f : 0.0f;                   /* -10 dB SPL per line, full scale 96 dB */
+    p.silence[0] = 2.82e4f;                                 /* -10 dB SPL per line, full scale 96 dB */
     p.silence[1] = p.silence[0] / 64;
     return p;
 }
@@ -549,7 +557,7 @@ int lxaac_encode_all(const lxaac_config* cfg, const void* pcm, size_t frames, lx
     if (ok && ns) {
         lxa_parallel(pool, ns, 4, t_sample, j);
         double off = s->off, po = 0, pl = 0, bo = off, be = 1e9, lo = -60, hi = 60;
-        const double tol = step > 1 ? 0.015 : 6e-4;              /* long recordings are corrected on the way */
+        const double tol = step > 1 ? 0.06 : 6e-4;               /* the rest is calculated, and long recordings are corrected on the way */
         for (int it = 0; it < 14; ++it) {
             const int sub = j->sub = step > 1 && it == 0 ? 3 : 1, m = (ns + sub - 1) / sub;     /* first only every third block */
             double sum = 0;

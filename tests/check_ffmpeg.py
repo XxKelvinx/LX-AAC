@@ -97,10 +97,22 @@ for limit in (12000, 16000, 17000):                       # drum hits: nothing a
     y = decoded(hits, 44100, ["-b", "64", "--lowpass", str(limit)])
     e, hz = np.abs(np.fft.rfft(y * np.hanning(len(y)))) ** 2, np.fft.rfftfreq(len(y), 1 / 44100)
     extra(e[hz > limit + 500].sum() < 1e-3 * e[(hz > limit - 3000) & (hz < limit - 500)].sum(), f"lowpass {limit}")
+
+
+def snr(x, args, lo, hi):                                 # between lo and hi Hz, 3 s of sound
+    y = decoded(x, 44100, args)[:len(t)] * 32768
+    a, e = (np.abs(np.fft.rfft(v * np.hanning(len(t))))[3 * lo:3 * hi] ** 2 for v in (x, x - y))
+    return 10 * np.log10(a.sum() / e.sum())
+
+
 phase = 2 * np.pi * 466 * t + 0.3 * np.sin(2 * np.pi * 5 * t)      # brass with some noise: the low tones must stay clean
 brass = sum(5000 / k * np.sin(k * phase + k * k) for k in range(1, 25)) + np.random.default_rng(2).normal(0, 300, len(t))
-y = decoded(brass, 44100, ["-b", "48"])[:len(t)] * 32768
-x, e = (np.abs(np.fft.rfft(v * np.hanning(len(t))))[:3000] ** 2 for v in (brass, brass - y))          # up to 1 kHz
-extra(10 * np.log10(x.sum() / e.sum()) > 24, "low tones")
+extra(snr(brass, ["-b", "48"], 0, 1000) > 24, "low tones")
+pulse = sum(1200 * np.cos(2 * np.pi * 82 * k * t) for k in range(5, 13)) * (1 - 0.5 * ((6.1 * t) % 1))      # a low chord that pulses: no attacks
+hit = np.random.default_rng(3).normal(0, 5000, len(t)) * np.exp(-60 * (t % 0.25))           # loud bass, two soft tones above it, drum hits
+bass = 16000 * np.sin(2 * np.pi * 50 * t) + 900 * np.sin(2 * np.pi * 437 * t) + 900 * np.sin(2 * np.pi * 611 * t) + hit
+for args in (["-b", "48"], ["-b", "48", "--slow"]):
+    extra(snr(pulse, args, 300, 1000) > 45, "pulsing chord " + " ".join(args))
+    extra(snr(bass, args, 300, 800) > 23, "tones above bass " + " ".join(args))
 print(f"{len(cases)} files, {bad} failed")
 sys.exit(bad != 0)

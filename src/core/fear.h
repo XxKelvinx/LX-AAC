@@ -9,7 +9,6 @@
 enum { F_GEOM, F_HARM, F_PERIODIC, F_MASK, F_TEMP, F_STEREO };
 #define FEAR_EPS 1.0e-20f
 
-static int fear_erb[FEAR_CELLS];
 static float fear_inv_count[FEAR_BANDS];
 static int fear_idx[2][5][FEAR_PAD];              /* harmonic, periodic: partner cell at ratio q */
 static float fear_valid[2][5][FEAR_PAD], fear_count[2][FEAR_PAD];
@@ -18,7 +17,6 @@ static void fear_init(void) {
     static const float ratio[2][5] = {{1.0f / 3.0f, 0.5f, 2.0f, 3.0f, 4.0f},
                                       {1.0594630943592953f, 1.122462048309373f, 1.189207115002721f, 1.2599210498948732f, 1.5f}};
     for (int b = 0; b < FEAR_BANDS; ++b) {
-        for (int i = lxa_fear_edges[b]; i < lxa_fear_edges[b + 1]; ++i) fear_erb[i] = b;
         fear_inv_count[b] = 1.0f / (float)(lxa_fear_edges[b + 1] - lxa_fear_edges[b]);
     }
     for (int f = 0; f < 2; ++f)
@@ -147,8 +145,11 @@ static void fear_pressure(fear_state* s, const float* l, const float* r, int bin
     for (int g = 0; g < n; g += 8) fused[g / 8] = v8_zero();
     for (int f = 0; f < 6; ++f) {
         const float* p = s->fam[f];
-        float mean = 0;
-        for (int g = 0; g < n; ++g) mean += p[g];
+        v8 sum = v8_zero();
+        int i = 0;
+        for (; i + 8 <= n; i += 8) sum = v8_add(sum, v8_load(p + i));
+        float mean = v8_sum(sum);
+        for (; i < n; ++i) mean += p[i];
         mean = mean * (1.0f / (float)(n > 1 ? n : 1)) + FEAR_EPS;
         const v8 m = v8_set1(mean), eps = v8_set1(FEAR_EPS), one = v8_set1(1.0f), two = v8_set1(2.0f), w = v8_set1(weight[f]);
         for (int g = 0; g < n; g += 8) {
@@ -156,11 +157,14 @@ static void fear_pressure(fear_state* s, const float* l, const float* r, int bin
             fused[g / 8] = v8_fma(w, z, fused[g / 8]);
         }
     }
-    float cell[FEAR_PAD], m = 0, md = 0;
+    LXA_ALIGN(32) float cell[FEAR_PAD];
+    float m = 0, md = 0;
     for (int g = 0; g < n; g += 8) v8_store(cell + g, fused[g / 8]);
-    for (int b = 0; b < FEAR_BANDS; ++b) out[b] = 0;
-    for (int g = 0; g < n; ++g) out[fear_erb[g]] += 0.08f * cell[g];
-    for (int b = 0; b < FEAR_BANDS; ++b) out[b] *= fear_inv_count[b];
+    for (int b = 0; b < FEAR_BANDS; ++b) {
+        float s = 0;
+        for (int g = lxa_fear_edges[b]; g < lxa_fear_edges[b + 1] && g < n; ++g) s += cell[g];
+        out[b] = 0.08f * s * fear_inv_count[b];
+    }
     for (int b = 0; b < FEAR_BANDS; ++b) { const float d = 1.0f / fear_inv_count[b]; m += d * out[b]; md += d; }
     m /= md + FEAR_EPS;
     for (int b = 0; b < FEAR_BANDS; ++b) out[b] -= m;

@@ -41,8 +41,9 @@ static void layout(chframe* C, const float* spec, const int16_t* edge, int sh, i
     C->boff[C->nb] = pos;
 }
 
-/* |x|^0.75 and the range of scalefactors */
+/* |x|^0.75 and the range of scalefactors: no value above 8191, and at least dens * n steps^2 of energy */
 static void prepare(const params* p, chframe* C) {
+    LXA_ALIGN(32) float top[MAXB + 8] = {0}, steps[MAXB + 8] = {0};
     for (int b = 0; b < C->nb; ++b) {
         const float* x = C->coef + C->boff[b];
         float* a = C->a + C->boff[b];
@@ -56,14 +57,18 @@ static void prepare(const params* p, chframe* C) {
             v8_store(t, v); memcpy(a + i, t, 4 * sizeof(float)); su = v8_add(su, m); mx = v8_max(mx, v);
         }
         C->amax[b] = -v8_hmin(v8_neg(mx)); C->s05[b] = v8_sum(su);
-        const int lo = sf_floor(C->amax[b]);
-        int hi = 255;
-        if (C->e[b] > 0) {                     /* 2^((sf - 100) / 2) * dens * n <= E */
-            const float m = p->dens * (float)n;
-            hi = ifloor(100.0f + 2.0f * fast_log2(C->e[b] / (m > 1 ? m : 1)));
-            hi = hi < lo ? lo : hi > 255 ? 255 : hi;
-        }
-        C->sfmin[b] = (short)lo; C->sfmax[b] = (short)hi;
+        const float m = p->dens * (float)n;
+        top[b] = C->amax[b]; steps[b] = C->e[b] / (m > 1 ? m : 1);
+    }
+    const v8 tiny = v8_set1(1e-30f), zero = v8_zero(), most = v8_set1(255);
+    for (int b = 0; b < C->nb; b += 8) {
+        int lo[8], hi[8];
+        /* a little above the smallest possible, for the rounding of the logarithm */
+        const v8 l = v8_fma(v8_log2(v8_add(v8_load(top + b), tiny)), v8_set1(16.0f / 3), v8_set1(101.001f - 16.0f / 3 * 12.999824f));
+        const v8 h = v8_fma(v8_log2(v8_add(v8_load(steps + b), tiny)), v8_set1(2), v8_set1(100));
+        const v8 l1 = v8_min(v8_max(l, zero), most);
+        i8_store(lo, v8_trunc(l1)); i8_store(hi, v8_trunc(v8_min(v8_max(h, l1), most)));
+        for (int k = 0; k < 8 && b + k < C->nb; ++k) { C->sfmin[b + k] = (short)lo[k]; C->sfmax[b + k] = (short)hi[k]; }
     }
 }
 
@@ -91,7 +96,9 @@ static void finish(const ectx* e, const wctx* w, int sh, frame* f) {
             const float em = v8_sum(em8), es = v8_sum(es8), tl = L->thr[b], tr = R->thr[b], tm = p->ms_thr * (tl < tr ? tl : tr);
             const float el = L->e[b], er = R->e[b], lt = L->ltf[b] < R->ltf[b] ? L->ltf[b] : R->ltf[b];
             f->coh[b] = fabsf(v8_sum(lr8)) / sqrtf(el * er + 1e-9f);
-            f->ms[b] = (1.0 + em / tm) * (1.0 + es / tm) < (1.0 + el / tl) * (1.0 + er / tr);
+            const float tiny = es < 0.03f * em ? 0.5f : 0.0f;          /* hardly any side: no bits for it unless it is audible */
+            const float fine = 4.37f;                                  /* at usual bitrates the noise ends up about 6 dB lower */
+            f->ms[b] = (1.0 + em * fine / tm) * (1.0 + es * fine / tm) < (1.0 + el * fine / tl) * (1.0 + er * fine / tr);
             if (two) {                          /* keep both representations */
                 chframe *A = &f->alt[0], *B = &f->alt[1], *M = f->ms[b] ? L : A, *S = f->ms[b] ? R : B, *P = f->ms[b] ? A : L, *Q = f->ms[b] ? B : R;
                 if (f->ms[b]) {
@@ -106,12 +113,12 @@ static void finish(const ectx* e, const wctx* w, int sh, frame* f) {
                 P->wr[b] = Q->wr[b] = 1; M->wr[b] = S->wr[b] = tm / tl + tm / tr;
                 P->add[b] = Q->add[b] = S->add[b] = 0; M->add[b] = 2.0f * (float)len * ild * ild;
                 P->nul[b] = Q->nul[b] = M->nul[b] = 0;
-                S->nul[b] = es < 0.003f * (el < er ? el : er) ? 0.5f : 0.0f;
+                S->nul[b] = tiny;
             }
             if (!f->ms[b]) continue;
             f->ms_present = 1;
             for (i = 0; i < len; ++i) { const float x = l[i], y = r[i]; l[i] = 0.5f * (x + y); r[i] = 0.5f * (x - y); }
-            L->ltf[b] = R->ltf[b] = lt; L->e[b] = em; R->e[b] = es; L->thr[b] = R->thr[b] = tm;
+            L->ltf[b] = R->ltf[b] = lt; L->e[b] = em; R->e[b] = es; L->thr[b] = R->thr[b] = tm; R->nul[b] = tiny;
         }
     }
     if (two)
@@ -161,17 +168,18 @@ static void build_frame(const ectx* e, wctx* w, int seq, int ng, const int* glen
         C->ngroups = ng; memcpy(C->glen, glen, sizeof C->glen);
         C->maxsfb = bt->nb; C->nb = ng * bt->nb;
         layout(C, w->spec[c], sh ? e->sfb.sh : e->sfb.lon, sh, w->w0);
-        for (int s = 0; s < C->nb; ++s) C->ltf[s] = 0;
+        for (int s = 0; s < C->nb; ++s) C->ltf[s] = C->nul[s] = 0;
         float guard[64] = {0};
         if (!sh) tone_guard(C, bt, guard);
         for (int g = 0, w0 = w->w0; g < ng; w0 += glen[g++]) {
-            float lg[64], fl[64] = {0};
+            float lg[64] = {0}, fl[64] = {0};
             if (sh && p->slow) group_flatness(e, w->spec[c], w0, glen[g], fl);
             for (int s = 0; s < bt->nb; ++s) {
                 if (!sh) { const float l = fast_log2(w->tflat[c][s]); C->ltf[s] = l < 0 ? l : 0.0f; }
                 lg[s] = lfac[s] + guard[s] + (!sh && bt->fc[s] > 1500 ? C->ltf[s] : 0.0f) + 0.5f * fl[s];
             }
             psy_bands(C, g * bt->nb, bt, lg);
+            if (sh && !e->lfe) uneven_masking(C, g * bt->nb, bt, glen[g]);
             if (sh && e->cut) cut_band(C, g * bt->nb + bt->nb - 1, glen[g], e->cut);
         }
         memcpy(C->e0, C->e, sizeof C->e); memcpy(C->thr0, C->thr, sizeof C->thr);
@@ -241,7 +249,7 @@ static void time_cells(const ectx* e, wctx* w, int c) {
     }
 }
 
-/* Pre-echo penalty, 2 bits per line and doubling: the allowed noise lies evenly over the block (long) or the group (from
+/* Pre-echo penalty, 3 bits per line and doubling: the allowed noise lies evenly over the block (long) or the group (from
  * window k0 on); counted is how much more it lifts the level in quiet windows than on average. o: first band of the group. */
 static float pre_cost(const ectx* e, const wctx* w, const frame* f, float k, int seq, int o, int k0, int nk) {
     const bandtab* bt = &e->bt[1];
@@ -276,7 +284,7 @@ static float pre_cost(const ectx* e, const wctx* w, const frame* f, float k, int
             J += g / sw * (float)(8 * (e->sfb.sh[s + 1] - e->sfb.sh[s])) * (sh ? (float)nk / 8.0f : 1.0f);
         }
     }
-    return 2.0f * J;
+    return 3.0f * J;
 }
 
 static const float no_press[FEAR_BANDS];                       /* planning without FEAR: hardly changes the choice */

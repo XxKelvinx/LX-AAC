@@ -79,8 +79,10 @@ INL i8 v8_trunc(v8 a) { return _mm256_cvttps_epi32(a); }
 INL v8 i8_float(i8 a) { return _mm256_cvtepi32_ps(a); }
 INL v8 v8_gather(const float* t, i8 i) { return _mm256_i32gather_ps(t, i, 4); }
 INL v8 v8_lut(const float* t, i8 i) { return _mm256_permutevar8x32_ps(_mm256_loadu_ps(t), i); }   /* t[8], i in 0..7 */
+INL v8 v8_lut16(const float* t, i8 i) { return _mm256_blendv_ps(v8_lut(t, i), v8_lut(t + 8, i), _mm256_castsi256_ps(_mm256_slli_epi32(i, 28))); }   /* t[16] */
 INL v8 v8_exponent(v8 a) { return _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_srli_epi32(_mm256_castps_si256(a), 23), _mm256_set1_epi32(127))); }
 INL v8 v8_mantissa(v8 a) { return _mm256_castsi256_ps(_mm256_or_si256(_mm256_and_si256(_mm256_castps_si256(a), _mm256_set1_epi32(0x7fffff)), _mm256_set1_epi32(0x3f800000))); }
+INL v8 v8_power(i8 e) { return _mm256_castsi256_ps(_mm256_slli_epi32(e, 23)); }                    /* 2^(e - 127) */
 INL v8 v8_from_u16(const uint16_t* p) { return _mm256_cvtepi32_ps(_mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i*)p))); }
 INL v8 v8_from_s16(const int16_t* p) { return _mm256_cvtepi32_ps(_mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i*)p))); }
 
@@ -182,10 +184,12 @@ INL v4 v4_gather_trunc(const float* t, v4 a, int* store) {
     return v4_gather(t, q);
 }
 INL v8 v8_lut(const float* t, i8 x) { return v8_gather(t, x); }
+INL v8 v8_lut16(const float* t, i8 x) { return v8_gather(t, x); }
 INL v4 v4_exponent(v4 a) { return _mm_cvtepi32_ps(_mm_sub_epi32(_mm_srli_epi32(_mm_castps_si128(a), 23), _mm_set1_epi32(127))); }
 INL v4 v4_mantissa(v4 a) { return _mm_castsi128_ps(_mm_or_si128(_mm_and_si128(_mm_castps_si128(a), _mm_set1_epi32(0x7fffff)), _mm_set1_epi32(0x3f800000))); }
 INL v8 v8_exponent(v8 x) { const v8 r = {v4_exponent(x.a), v4_exponent(x.b)}; return r; }
 INL v8 v8_mantissa(v8 x) { const v8 r = {v4_mantissa(x.a), v4_mantissa(x.b)}; return r; }
+INL v8 v8_power(i8 e) { const v8 r = {_mm_castsi128_ps(_mm_slli_epi32(e.a, 23)), _mm_castsi128_ps(_mm_slli_epi32(e.b, 23))}; return r; }
 INL v8 v8_from_u16(const uint16_t* p) {
     const __m128i u = _mm_loadu_si128((const __m128i*)p), z = _mm_setzero_si128();
     const v8 r = {_mm_cvtepi32_ps(_mm_unpacklo_epi16(u, z)), _mm_cvtepi32_ps(_mm_unpackhi_epi16(u, z))};
@@ -293,10 +297,18 @@ INL v8 v8_lut(const float* t, i8 x) {
                   vreinterpretq_f32_u8(vqtbl2q_u8(tab, vreinterpretq_u8_s32(vmlaq_n_s32(add, x.b, 0x04040404))))};
     return r;
 }
+INL v8 v8_lut16(const float* t, i8 x) {
+    const uint8x16x4_t tab = {{vreinterpretq_u8_f32(vld1q_f32(t)), vreinterpretq_u8_f32(vld1q_f32(t + 4)), vreinterpretq_u8_f32(vld1q_f32(t + 8)), vreinterpretq_u8_f32(vld1q_f32(t + 12))}};
+    const int32x4_t add = vdupq_n_s32(0x03020100);
+    const v8 r = {vreinterpretq_f32_u8(vqtbl4q_u8(tab, vreinterpretq_u8_s32(vmlaq_n_s32(add, x.a, 0x04040404)))),
+                  vreinterpretq_f32_u8(vqtbl4q_u8(tab, vreinterpretq_u8_s32(vmlaq_n_s32(add, x.b, 0x04040404))))};
+    return r;
+}
 INL v4 v4_exponent(v4 a) { return vcvtq_f32_s32(vsubq_s32(vreinterpretq_s32_u32(vshrq_n_u32(V4U(a), 23)), vdupq_n_s32(127))); }
 INL v4 v4_mantissa(v4 a) { return V4F(vorrq_u32(vandq_u32(V4U(a), vdupq_n_u32(0x7fffff)), vdupq_n_u32(0x3f800000))); }
 INL v8 v8_exponent(v8 x) { const v8 r = {v4_exponent(x.a), v4_exponent(x.b)}; return r; }
 INL v8 v8_mantissa(v8 x) { const v8 r = {v4_mantissa(x.a), v4_mantissa(x.b)}; return r; }
+INL v8 v8_power(i8 e) { const v8 r = {vreinterpretq_f32_s32(vshlq_n_s32(e.a, 23)), vreinterpretq_f32_s32(vshlq_n_s32(e.b, 23))}; return r; }
 INL v8 v8_from_u16(const uint16_t* p) { const uint16x8_t u = vld1q_u16(p); const v8 r = {vcvtq_f32_u32(vmovl_u16(vget_low_u16(u))), vcvtq_f32_u32(vmovl_u16(vget_high_u16(u)))}; return r; }
 INL v8 v8_from_s16(const int16_t* p) { const int16x8_t u = vld1q_s16(p); const v8 r = {vcvtq_f32_s32(vmovl_s16(vget_low_s16(u))), vcvtq_f32_s32(vmovl_s16(vget_high_s16(u)))}; return r; }
 #undef P2
@@ -358,8 +370,10 @@ INL i8 v8_trunc(v8 x) { I8((int)x.f[k]); }
 INL v8 i8_float(i8 x) { E8((float)x.i[k]); }
 INL v8 v8_gather(const float* t, i8 x) { E8(t[x.i[k]]); }
 INL v8 v8_lut(const float* t, i8 x) { E8(t[x.i[k]]); }
+INL v8 v8_lut16(const float* t, i8 x) { E8(t[x.i[k]]); }
 INL v8 v8_exponent(v8 x) { v8 r; L8 { union { float f; uint32_t u; } w; w.f = x.f[k]; r.f[k] = (float)((int)(w.u >> 23) - 127); } return r; }
 INL v8 v8_mantissa(v8 x) { v8 r; L8 { union { float f; uint32_t u; } w; w.f = x.f[k]; w.u = (w.u & 0x7fffff) | 0x3f800000; r.f[k] = w.f; } return r; }
+INL v8 v8_power(i8 e) { v8 r; L8 { union { float f; uint32_t u; } w; w.u = (uint32_t)e.i[k] << 23; r.f[k] = w.f; } return r; }
 INL v8 v8_from_u16(const uint16_t* p) { E8((float)p[k]); }
 INL v8 v8_from_s16(const int16_t* p) { E8((float)p[k]); }
 INL v4 v4_fma(v4 a, v4 b, v4 c) { v4 r; for (int k = 0; k < 4; ++k) r.f[k] = a.f[k] * b.f[k] + c.f[k]; return r; }
@@ -430,5 +444,14 @@ INL float fast_exp2(float v) {                /* relative error < 1e-6 */
     union { uint32_t u; float f; } w;
     w.u = (uint32_t)(f + 127) << 23;
     return w.f * (1.000000003f + m * (0.693146929f + m * (0.240230502f + m * (0.055480426f + m * (0.009684580f + m * (0.001238782f + m * (0.000218775f)))))));
+}
+INL v8 v8_exp2(v8 v) {                        /* -126 .. 126, relative error < 1e-6 */
+    const v8 w = v8_add(v, v8_set1(127));
+    const i8 e = v8_trunc(w);
+    const v8 m = v8_sub(w, i8_float(e));
+    v8 r = v8_set1(0.000218775f);
+    r = v8_fma(r, m, v8_set1(0.001238782f)); r = v8_fma(r, m, v8_set1(0.009684580f)); r = v8_fma(r, m, v8_set1(0.055480426f));
+    r = v8_fma(r, m, v8_set1(0.240230502f)); r = v8_fma(r, m, v8_set1(0.693146929f)); r = v8_fma(r, m, v8_set1(1.000000003f));
+    return v8_mul(r, v8_power(e));
 }
 #endif

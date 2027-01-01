@@ -20,10 +20,11 @@ static void set_present(frame* f) {
 }
 
 /* Cost of every scalefactor candidate and codebook of one band in one representation (as in code_channel) */
-static void band_cost(const params* p, const chframe* c, int b, float k, int minsf, bcost* o) {
+static void band_cost(const params* p, const chframe* c, int b, float k, int minsf, bcost* o, kept* K) {
     enum { S = MS_STATES, FIRST = -(MS_STATES / 4) };
     const float T = c->thr[b] * k;
     const int n = c->blen[b];
+    K->sf[b] = -1;
     if (o->zero) {
         for (int cb = 0; cb < NC; ++cb)
             o->c[0][cb] = o->noise ? (cb == NOISE_HCB ? 0.0f : INF)
@@ -36,22 +37,25 @@ static void band_cost(const params* p, const chframe* c, int b, float k, int min
     for (int q = 0; q < S; ++q) {
         const int s = outward(q, -FIRST, S), sf = o->sf + FIRST + s;
         for (int cb = 0; cb < NC; ++cb) o->c[s][cb] = INF;
+        K->base[b][s] = INF;
         if (sf < c->sfmin[b] || sf > c->sfmax[b]) continue;
         const float g2 = gain_rec[sf] * gain_rec[sf], E = et / g2, dmax = limit / (wt * g2);
-        int v[FRAME + 8];
+        int* v = K->Q[s] + c->boff[b];
         float R, D;
         quantise(c, b, sf, E, dmax, v, &D, &R);
         if (D > dmax) continue;
         const float pen = R > 0 ? 3.0103f * fast_log2(R / E) : 60.0f;
-        float base = c->add[b] + c->wr[b] * wt * g2 * D + p->xpen * pen * pen;
-        if (g2 * D > T) { const float o1 = g2 * D / T - 1; base += c->wr[b] * wt * T * p->xq * o1 * o1; }
-        LXA_ALIGN(32) uint16_t bits[NC];
+        uint16_t* bits = K->bits[b][s];
         const int cmin = band_bits(v, c->coef + c->boff[b], n, bits);
-        int bmin = 1 << 20;
-        for (int cb = cmin; cb < 12; ++cb) { o->c[s][cb] = base + (float)bits[cb]; if (bits[cb] < bmin) bmin = bits[cb]; }
-        if (base + (float)bmin + 12.0f < limit) limit = base + (float)bmin + 12.0f;
+        K->base[b][s] = c->wr[b] * wt * g2 * D + p->xpen * pen * pen; K->cmin[b][s] = (unsigned char)cmin;
+        const v8 vb = v8_set1(K->base[b][s] + c->add[b]), inf = v8_set1(INF);
+        const v8 c0 = v8_add(v8_blend(v8_from_u16(bits), inf, v8_load(cb_from[cmin])), vb), c1 = v8_add(v8_blend(v8_from_u16(bits + 8), inf, v8_load(cb_from[cmin] + 8)), vb);
+        v8_store(o->c[s], c0); v8_store(o->c[s] + 8, c1);
+        const float best = v8_hmin(v8_min(c0, c1)) + 12.0f;
+        if (best < limit) limit = best;
     }
     o->sf += FIRST;
+    K->sf[b] = o->sf;
 }
 
 /* One step for one channel. Returns the smallest cost. */
@@ -126,7 +130,7 @@ static void ms_viterbi(const params* p, wctx* wk, frame* f, double offset_db) {
         for (int m = 0; m < 2; ++m) {
             al2[m] = fix[b] ? m == f->ms[b] : !skip[b][m];
             if (!al2[m]) continue;
-            for (int c = 0; c < 2; ++c) band_cost(p, m != f->ms[b] ? &f->alt[c] : &f->ch[c], b, k, minsf, &B[b][m][c]);
+            for (int c = 0; c < 2; ++c) band_cost(p, m != f->ms[b] ? &f->alt[c] : &f->ch[c], b, k, minsf, &B[b][m][c], &wk->K[m][c]);
             float best = 2e30f;
             for (int q = 0; q < 2; ++q) {
                 if (!alive[q]) continue;
@@ -148,15 +152,17 @@ static void ms_viterbi(const params* p, wctx* wk, frame* f, double offset_db) {
 
 /* ------------------------------------------------------------------ one element at a given offset */
 
-static NOINL void code_fast(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 7, -3, 0, 0); }
-static NOINL void code_plan(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 8, -2, 1, 0); }
-static NOINL void code_slow(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 18, -6, 1, 0); }
-static NOINL void code_slow_ms(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 18, -6, 1, 1); }
+static NOINL void code_fast(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 7, -3, 0); }
+static NOINL void code_plan(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 8, -2, 0); }
+static NOINL void code_slow(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 18, -6, 0); }
+static NOINL void code_slow_ms(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 18, -6, 1); }
 
 static int frame_bits(const ectx* e, wctx* w, frame* f, double off, qres* r, int final) {
     const params* p = &e->p;
     const int nch = e->nch;
-    if (p->ms_search && nch == 2 && fabs(off - f->ms_off) > (final ? 0 : 0.03)) {   /* rate search: keep the choice while the offset is close */
+    w->W.K[0] = w->W.K[1] = NULL;
+    const int search = p->ms_search && nch == 2 && fabs(off - f->ms_off) > (final ? 0 : 0.03);   /* rate search: keep the choice while the offset is close */
+    if (search) {
         ms_viterbi(p, w, f, off);
         set_present(f);
         f->ms_off = off;
@@ -170,14 +176,16 @@ static int frame_bits(const ectx* e, wctx* w, frame* f, double off, qres* r, int
         const chframe *L = &f->ch[0], *R = &f->ch[1];
         for (int b = 0; b < L->nb; ++b) {
             if (!f->ms[b]) { force[0][b] = force[1][b] = -1; continue; }
-            const float sil = p->slow ? p->silence[0] * (float)L->blen[b] : 0;
+            const float sil = p->silence[0] * (float)L->blen[b];
             const int n = L->pnsok[b] && R->pnsok[b] && L->e0[b] <= 0.5f * L->thr0[b] * k && R->e0[b] <= 0.5f * R->thr0[b] * k;
             force[0][b] = force[1][b] = (signed char)(n && !(L->e0[b] < sil && R->e0[b] < sil));
         }
         fp[0] = force[0]; fp[1] = force[1];
     }
-    for (int c = 0; c < nch; ++c)
+    for (int c = 0; c < nch; ++c) {
+        if (search) { w->W.K[0] = &w->K[0][c]; w->W.K[1] = &w->K[1][c]; w->W.ms = f->ms; }
         (!p->slow ? code_fast : p->planning ? code_plan : p->ms_search ? code_slow_ms : code_slow)(p, &f->ch[c], &w->W, off, &r[c], fp[c], final);
+    }
 
     const chframe* c0 = &f->ch[0];
     int ws = c0->maxsfb, msp = f->ms_present;

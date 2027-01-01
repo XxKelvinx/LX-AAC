@@ -39,7 +39,8 @@ typedef struct {
     unsigned char pnsok[MAXB];            /* may be replaced by noise */
     float tfl[64];                        /* flatness relative to the TNS noise envelope */
     unsigned char intns[64];              /* band is inside the TNS filter */
-    float wr[MAXB], add[MAXB], nul[MAXB]; /* slow mode: weight of distortion, extra bits, zero below nul * allowed noise */
+    float nul[MAXB];                      /* left out below nul * allowed noise */
+    float wr[MAXB], add[MAXB];            /* slow mode: weight of distortion, extra bits */
     int tns_on;
     tnsf tns;                             /* long blocks only */
 } chframe;
@@ -76,17 +77,20 @@ typedef struct {
     float pns_hz, pns_db;                 /* noise substitution: from this frequency on, this much quieter */
     float dens;                           /* at least dens * n lines of a coded band can be non-zero */
     float ms_thr;                         /* allowed noise of M and S = ms_thr * min(L, R) */
-    float tr_w, xpen, xq;                 /* trellis: weight of distortion, energy error, distortion above the allowed noise */
+    float tr_w, xpen;                     /* trellis: weight of distortion, energy error */
     float short_thr;                      /* factor on the allowed noise in short blocks */
-    float silence[2];                     /* slow mode: bands below this energy per line are dropped (long, short) */
+    float silence[2];                     /* bands below this energy per line are dropped (long, short) */
 } params;
 
 typedef struct {                          /* one band layout (long, short) */
     int nb;
     double fc[64];
-    float z[64], ath[64], tilt[64], spread[64][64];
+    float z[64], ath[64], tilt[64];
+    float spread[64][64];                 /* masking: from band, to band */
     float guard[64];                      /* a clear tone lowers the allowed noise by this much (log2) */
     int tone0[64], tone1[64];             /* lines in which to look for tones */
+    int nlow, low1[32];                   /* short blocks: number of low bands, end of each */
+    float spread1[32][32];                /* and the spreading between their lines */
     int erb0[64], nerb[64];
     float werb[64][FEAR_BANDS];
 } bandtab;
@@ -129,15 +133,24 @@ typedef struct {
     int sb;
 } tns_cand;
 
+enum { MS_STATES = 8 };
+typedef struct {                          /* quantised candidates of the mid/side search, used again for the final trellis */
+    LXA_ALIGN(32) uint16_t bits[MAXB][MS_STATES][NC];
+    LXA_ALIGN(32) int Q[MS_STATES][FRAME + 8];
+    float base[MAXB][MS_STATES];          /* 1e30: too much noise */
+    unsigned char cmin[MAXB][MS_STATES];  /* smallest codebook that holds the values */
+    int sf[MAXB];                         /* scalefactor of candidate 0, -1: nothing kept */
+} kept;
 typedef struct {                          /* trellis over (scalefactor, codebook) */
     LXA_ALIGN(32) float dp[MAXB + 1][MAXS][NC];     /* cost before band b */
     LXA_ALIGN(32) uint16_t bits[MAXB][MAXS][NC];
     float mn[MAXB][MAXS], base[MAXB][MAXS];
     const float* tr[MAXB];                /* scalefactor cost tr[b][s - q]; NULL: band without scalefactor */
     LXA_ALIGN(32) int Q[MAXS][FRAME + 8]; /* magnitudes per candidate */
+    const kept* K[2];                     /* slow mode: known candidates as L/R and M/S, or NULL */
+    const unsigned char* ms;              /* which of the two per band */
 } work;
 
-enum { MS_STATES = 8 };
 typedef struct {
     LXA_ALIGN(32) float c[MS_STATES][NC]; /* values + distortion + energy error; huge = impossible */
     int sf, zero, noise;                  /* scalefactor of candidate 0 */
@@ -159,6 +172,7 @@ typedef struct {                          /* per thread */
     work W;
     bcost B[MAXB][2][2];                  /* [band][M/S][channel] */
     LXA_ALIGN(32) float msdp[2][2][2][MS_STATES][NC];
+    kept K[2][2];                         /* [M/S][channel] */
     frame f;                              /* block planning */
     qres r[2];
 } wctx;

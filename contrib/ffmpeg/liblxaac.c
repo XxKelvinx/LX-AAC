@@ -153,7 +153,7 @@ static av_cold void lxaac_encode_flush(AVCodecContext *avctx)
 #define OFFSET(x) offsetof(LXAACContext, x)
 #define AE AV_OPT_FLAG_AUDIO_PARAM | AV_OPT_FLAG_ENCODING_PARAM
 static const AVOption options[] = {
-    { "slow", "Better quality at the same bitrate, about four times slower", OFFSET(slow), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, AE },
+    { "slow", "Better quality at the same bitrate, about three times slower", OFFSET(slow), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, AE },
     { NULL },
 };
 

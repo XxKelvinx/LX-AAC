@@ -18,7 +18,7 @@ Or type:
 lxaac song.flac                 # makes song.m4a (128 kbit/s)
 lxaac -b 192 song.flac          # better quality, larger file
 lxaac -b 192 MyAlbum            # the whole folder
-lxaac -s song.flac              # takes about 4 times as long, sounds better at the same size
+lxaac -s song.flac              # takes about 3 times as long, sounds better at the same size
 ```
 
 It reads WAV, FLAC and AIFF, any bit depth, mono to 5.1. Title, artist, cover and all other tags are kept. Existing files
@@ -93,11 +93,11 @@ A 4-minute song (48 kHz stereo, 128 kbit/s, reading and writing included) on an 
 
 | | time | times faster than playing it |
 |---|---|---|
-| one core, AVX2 | 0.76 s | 310 |
-| one core, SSE2 | 0.87 s | 270 |
-| one core, plain C | 1.3 s | 180 |
-| one core, `--slow` | 3.1 s | 75 |
-| all cores | 0.08 s | 3000 |
+| one core, AVX2 | 0.58 s | 410 |
+| one core, SSE2 | 0.72 s | 330 |
+| one core, plain C | 1.15 s | 210 |
+| one core, `--slow` | 1.64 s | 150 |
+| all cores | 0.074 s | 3200 |
 
 ## What it keeps
 

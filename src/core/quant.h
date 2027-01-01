@@ -10,8 +10,9 @@ static float gain_rec[256];     /* 2^(0.25 (sf - 100)): step size */
 static float gain_inv[256];
 static float gain_q[256];       /* 2^(-0.1875 (sf - 100)): on |x|^0.75 */
 
-/* the first eight values, for table look-ups inside a register */
-static LXA_ALIGN(32) float p43_8[8], inv_up[8], inv_dn[8], dr_up[8], dr_dn[8];
+/* One step down [0] or up [1] from a magnitude: change of the energy; key of quant_small = y * inv + no */
+static float step_inv[2][MAXQ + 1], step_no[2][MAXQ + 1], step_dr[2][MAXQ + 1];
+static LXA_ALIGN(32) float one_lane[8][8];        /* lane mask: lane k */
 static LXA_ALIGN(32) float cb_from[12][NC];       /* lane mask: codebook below cb or above 11 */
 
 #define ROUND 0.4054f
@@ -23,10 +24,16 @@ static void quant_init(void) {
         const double g = pow(2.0, 0.25 * (s - 100));
         gain_rec[s] = (float)g; gain_inv[s] = (float)(1.0 / g); gain_q[s] = (float)pow(2.0, -0.1875 * (s - 100));
     }
-    for (int q = 0; q < 8; ++q) {
+    for (int q = 0; q <= MAXQ; ++q) {
         const float r = pow43f[q], u = pow43f[q + 1], d = q ? pow43f[q - 1] : 0;
-        p43_8[q] = r; inv_up[q] = 1.0f / (r + u); inv_dn[q] = q ? 1.0f / (r + d) : 0;
-        dr_up[q] = u * u - r * r; dr_dn[q] = q ? d * d - r * r : 0;
+        step_inv[1][q] = -1.0f / (r + u); step_inv[0][q] = q ? 1.0f / (r + d) : 0;
+        step_no[1][q] = q < MAXQ ? 0 : 1e9f; step_no[0][q] = q ? 0 : 1e9f;
+        step_dr[1][q] = u * u - r * r; step_dr[0][q] = d * d - r * r;
+    }
+    for (int m = 0; m < 8; ++m) {
+        float t[8] = {0};
+        t[m] = 1;
+        v8_store(one_lane[m], v8_eq(v8_load(t), v8_set1(1.0f)));
     }
     for (int m = 0; m < 12; ++m) {
         for (int cb = 0; cb < NC; cb += 8) {
@@ -61,15 +68,19 @@ INL float quant_band(const float* x, const float* a, int n, int sf, int* v, floa
 }
 
 static float band_noise(const chframe* c, int b, int sf) {
+    if (c->amax[b] * gain_q[sf] + ROUND < 16) {          /* the usual case: table in registers */
+        const float *x = c->coef + c->boff[b], *a = c->a + c->boff[b];
+        const v8 vs = v8_set1(gain_q[sf]), vg = v8_set1(gain_inv[sf]), vr = v8_set1(ROUND);
+        v8 s = v8_zero();
+        for (int i = 0; i < c->blen[b]; i += 8) {
+            const int half = i + 8 > c->blen[b];
+            const v8 ax = v8_abs(half ? v8_load4(x + i) : v8_load(x + i)), aa = half ? v8_load4(a + i) : v8_load(a + i);
+            const v8 d = v8_fms(ax, vg, v8_lut16(pow43f, v8_trunc(v8_fma(aa, vs, vr))));
+            s = v8_fma(d, d, s);
+        }
+        return v8_sum(s) * gain_rec[sf] * gain_rec[sf];
+    }
     return quant_band(c->coef + c->boff[b], c->a + c->boff[b], c->blen[b], sf, NULL, NULL) * gain_rec[sf] * gain_rec[sf];
-}
-
-static int sf_floor(float m) {   /* smallest scalefactor that keeps every value <= 8191; m = largest |x|^0.75 */
-    if (m <= 0) return 0;
-    int s = iceil(100.0f + (16.0f / 3.0f) * fast_log2(m / (MAXQ - 0.5f)));
-    if (s < 0) s = 0;
-    while (s < 255 && m * gain_q[s] + ROUND >= MAXQ) ++s;
-    return s;
 }
 
 /* Largest scalefactor in sfmin..sfmax with noise <= T: start from the fine-step approximation (noise per line =
@@ -151,50 +162,48 @@ static void match_energy(const float* x, int n, float ig, int* v, float* Dio, fl
     *Rio = R; *Dio = D;
 }
 
-/* quant_band and match_energy in one go for bands of up to 64 lines whose magnitudes are <= 7 before matching: the
- * tables fit in a register, the best element is found by a minimum. Same result. Fills v up to a multiple of 8. */
-INL void quant_small(const float* x, const float* a, int n, int sf, float E, float dmax, int* v, float* Dout, float* Rout) {
+/* Table look-up for values below 8 (size 0) or 16 (size 1): inside registers; any value (size 2): from memory */
+INL v8 look_up(const float* t, i8 q, const int size) { return size == 0 ? v8_lut(t, q) : size == 1 ? v8_lut16(t, q) : v8_gather(t, q); }
+
+/* quant_band and match_energy in one go for bands of up to 64 lines: the best element is found by a minimum. Same result.
+ * size: of the magnitudes before matching, see look_up. Fills v up to a multiple of 8. */
+INL void quant_small(const float* x, const float* a, int n, int sf, float E, float dmax, int* v, float* Dout, float* Rout, const int size) {
     const v8 vs = v8_set1(gain_q[sf]), vg = v8_set1(gain_inv[sf]), vr = v8_set1(ROUND), zero = v8_zero();
-    v8 y[8], d8 = zero, r8 = zero;
-    const int m = (n + 7) / 8;
-    for (int j = 0; j < m; ++j) {
-        const int half = 8 * j + 8 > n;
-        const v8 ax = v8_abs(half ? v8_load4(x + 8 * j) : v8_load(x + 8 * j)), aa = half ? v8_load4(a + 8 * j) : v8_load(a + 8 * j);
+    LXA_ALIGN(32) float key[64], y[64];
+    v8 d8 = zero, r8 = zero;
+    for (int i = 0; i < n; i += 8) {
+        const int half = i + 8 > n;
+        const v8 ax = v8_abs(half ? v8_load4(x + i) : v8_load(x + i)), aa = half ? v8_load4(a + i) : v8_load(a + i);
         const i8 q = v8_trunc(v8_fma(aa, vs, vr));
-        const v8 r = v8_lut(p43_8, q);
-        y[j] = v8_mul(ax, vg);
-        const v8 d = v8_sub(y[j], r);
+        const v8 r = look_up(pow43f, q, size), yy = v8_mul(ax, vg), d = v8_sub(yy, r);
         d8 = v8_fma(d, d, d8); r8 = v8_fma(r, r, r8);
-        i8_store(v + 8 * j, q);
+        v8_store(y + i, yy); i8_store(v + i, q);
     }
     float D = v4_sum01(v8_fold(d8)), R = v4_sum01(v8_fold(r8)), miss = fabsf(R - E);
     *Dout = D; *Rout = R;
     if (miss <= 0.5f || D > dmax) return;                /* the smallest possible change is 1 */
     const int up = R < E, dir = up ? 1 : -1;
-    const float *inv = up ? inv_up : inv_dn, *dr = up ? dr_up : dr_dn;
-    const v8 bad = v8_set1(1e9f);
-    LXA_ALIGN(32) float key[64], ym[64];                 /* smaller is better */
-    for (int j = 0; j < m; ++j) {
-        const i8 q = i8_load(v + 8 * j);
-        const v8 k = v8_mul(y[j], v8_lut(inv, q));
-        v8_store(key + 8 * j, up ? v8_blend(v8_neg(k), bad, v8_eq(y[j], zero)) : v8_blend(k, bad, i8_eq(q, i8_set1(0))));
-        v8_store(ym + 8 * j, y[j]);
+    const float *inv = step_inv[up], *no = step_no[up], *dr = step_dr[up], end = up ? 0.0f : 1e8f;
+    for (int i = 0; i < n; i += 8) {                     /* smaller is better, from end on not allowed */
+        const i8 q = i8_load(v + i);
+        const v8 yy = v8_load(y + i);
+        v8_store(key + i, v8_fma(yy, look_up(inv, q, size), look_up(no, q, size)));
     }
     for (;;) {
         v8 k = v8_load(key);
-        for (int j = 1; j < m; ++j) k = v8_min(k, v8_load(key + 8 * j));
+        for (int i = 8; i < n; i += 8) k = v8_min(k, v8_load(key + i));
         const float best = v8_hmin(k);
-        if (best >= 1e8f) break;
+        if (best >= end) break;
         const v8 bb = v8_set1(best);
-        int j = 0, w;
-        while (!(w = v8_mask(v8_eq(v8_load(key + 8 * j), bb)))) ++j;
-        const int t = 8 * j + lxa_ctz((unsigned)w), q = v[t];
+        uint64_t w = 0;                                  /* no early exit: a wrong guess costs more than the whole search */
+        for (int i = 0; i < n; i += 8) w |= (uint64_t)(unsigned)v8_mask(v8_eq(v8_load(key + i), bb)) << i;
+        const int t = lxa_ctz64(w), i = t & ~7, q = v[t];
         const float nR = R + dr[q], nm = fabsf(nR - E);
         if (nm >= miss) break;
-        const float e0 = ym[t] - pow43f[q], e1 = ym[t] - pow43f[q + dir];
+        const float e0 = y[t] - pow43f[q], e1 = y[t] - pow43f[q + dir];
         D += e1 * e1 - e0 * e0;
         R = nR; miss = nm; v[t] = q + dir;
-        key[t] = 1e9f;
+        v8_store(key + i, v8_blend(v8_load(key + i), v8_set1(1e9f), v8_load(one_lane[t - i])));      /* whole register: a single value would stall the next load */
     }
     *Dout = D; *Rout = R;
 }
@@ -203,7 +212,13 @@ INL void quant_small(const float* x, const float* a, int n, int sf, float E, flo
 INL void quantise(const chframe* c, int b, int sf, float E, float dmax, int* v, float* D, float* R) {
     const float *x = c->coef + c->boff[b], *a = c->a + c->boff[b];
     const int n = c->blen[b];
-    if (n <= 64 && c->amax[b] * gain_q[sf] + ROUND < 8.0f) { quant_small(x, a, n, sf, E, dmax, v, D, R); return; }
+    if (n <= 64) {
+        const float top = c->amax[b] * gain_q[sf] + ROUND;
+        if (top < 8) quant_small(x, a, n, sf, E, dmax, v, D, R, 0);
+        else if (top < 16) quant_small(x, a, n, sf, E, dmax, v, D, R, 1);
+        else quant_small(x, a, n, sf, E, dmax, v, D, R, 2);
+        return;
+    }
     *D = quant_band(x, a, n, sf, v, R);
     if (*D <= dmax) match_energy(x, n, gain_inv[sf], v, D, R, E);
 }
@@ -237,23 +252,30 @@ INL float section_step(const float* d, float head, int gstart, float* m1) {
 
 static const float no_cost[2 * MAXS];
 
+/* Slow mode: candidates of band b that the mid/side search has already quantised, or NULL */
+INL const kept* known(const work* W, int b) {
+    const kept* K = W->K[0] ? W->K[W->ms[b]] : NULL;
+    return K && K->sf[b] >= 0 ? K : NULL;
+}
+
 /* One channel at a given offset. S (candidates per band), first (the finest one, relative to the coarsest scalefactor
- * that keeps the noise allowed), slow and ms are constants in every caller, so the compiler makes one copy per mode. */
+ * that keeps the noise allowed) and ms are constants in every caller, so the compiler makes one copy per mode. */
 INL void code_channel(const params* p, const chframe* c, work* W, double offset_db, qres* r, const signed char* force, int final,
-                      const int S, const int first, const int slow, const int ms) {
+                      const int S, const int first, const int ms) {
     const float k = (float)pow(10.0, offset_db / 10.0);
     const int nb = c->nb, shortw = c->seq == EIGHT_SHORT;
     int zero[MAXB], pick[MAXB], minsf = 256;
     r->J = 0;
     for (int b = 0; b < nb; ++b) {
         const float T = c->thr[b] * k;
-        const int sil = slow && !(force && force[b] == 1) && c->e[b] < p->silence[shortw] * (float)c->blen[b];
+        const int sil = !(force && force[b] == 1) && c->e[b] < p->silence[shortw] * (float)c->blen[b];
         r->noise[b] = sil ? 0 : (force && force[b] >= 0) ? force[b] : (c->pnsok[b] && c->e[b] > 1e-3f && c->e[b] <= 0.5f * T);
-        zero[b] = sil || r->noise[b] || !(c->e[b] > (ms ? c->nul[b] : 0.0f) * T) || c->e[b] < 1e-6f;
+        zero[b] = sil || r->noise[b] || !(c->e[b] > c->nul[b] * T) || c->e[b] < 1e-6f;
         r->sf[b] = 0;
         if (r->noise[b]) { r->nrg[b] = (int)lrint(2.0 * log2((c->e0[b] > 1e-3f ? c->e0[b] : 1e-3f) * calm(p, c, b, T)) - p->pns_db * 0.6643856); continue; }
         if (zero[b]) continue;
-        const int lo = sf_search(c, b, T);
+        const kept* K = ms ? known(W, b) : NULL;
+        const int lo = K ? K->sf[b] + MS_STATES / 4 : sf_search(c, b, T);
         r->sf[b] = lo;
         if (lo < minsf) minsf = lo;
     }
@@ -280,36 +302,49 @@ INL void code_channel(const params* p, const chframe* c, work* W, double offset_
             continue;
         }
         if (r->sf[b] > minsf + 50) r->sf[b] = minsf + 50;
-        const float T = c->thr[b] * k, wt = p->tr_w * (float)n / T * (ms ? c->wr[b] : 1.0f), et = c->e[b] * calm(p, c, b, T);
+        const float T = c->thr[b] * k, wt = p->tr_w * (float)n / T * (ms ? c->wr[b] : 1.0f), iwt = 1 / wt, et = c->e[b] * calm(p, c, b, T);
         const float* tr = W->tr[b] = last_b < 0 ? no_cost + MAXS : scf_cost + 512 + r->sf[b] - r->sf[last_b];
         last_b = b;
         /* From the most likely candidate outwards. One that costs 12 bits more than the best total so far cannot make up
          * for it with sections and scalefactors: a finer one needs at least the bits of its neighbour, and what is too
          * coarse once stays too coarse. */
+        const kept* K = ms ? known(W, b) : NULL;
         float limit = INF, least = 0;                         /* least: bits to expect from a finer candidate */
         int top = S;
         for (int o = 0; o < S; ++o) {
             const int s = outward(o, -first, S), sf = r->sf[b] + first + s, up = s > -first;
             if (sf < c->sfmin[b] || sf > c->sfmax[b] || s >= top) { v8_store(nd[s], inf); v8_store(nd[s] + 8, inf); continue; }
-            const float g2 = gain_rec[sf] * gain_rec[sf], E = et / g2, dmax = (limit - (up ? 0 : least)) / (wt * g2);
             int* v = W->Q[s] + off;
-            float R, D;
-            quantise(c, b, sf, E, dmax, v, &D, &R);
-            if (D > dmax) { v8_store(nd[s], inf); v8_store(nd[s] + 8, inf); if (up) top = s; continue; }
-            const float pen = R > 0 ? 3.0103f * fast_log2(R / E) : 60.0f;   /* energy error in dB */
-            float base = wt * g2 * D + p->xpen * pen * pen;
-            if (slow && g2 * D > T) { const float o1 = g2 * D / T - 1; base += wt * T * p->xq * o1 * o1; }
+            uint16_t* bits = W->bits[b][s];
+            float base = INF;
+            int cmin = 1;
+            if (K && sf >= K->sf[b] && sf < K->sf[b] + MS_STATES) {
+                const int o1 = sf - K->sf[b];
+                base = K->base[b][o1]; cmin = K->cmin[b][o1];
+                if (base < INF) {
+                    memcpy(bits, K->bits[b][o1], NC * sizeof *bits);
+                    for (int i = 0; i < n; i += 8) i8_store(v + i, i8_load(K->Q[o1] + off + i));
+                }
+            } else {
+                const float ig2 = gain_inv[sf] * gain_inv[sf], E = et * ig2, dmax = (limit - (up ? 0 : least)) * iwt * ig2;
+                float R, D;
+                quantise(c, b, sf, E, dmax, v, &D, &R);
+                if (D <= dmax) {
+                    const float pen = R > 0 ? 3.0103f * fast_log2(R / E) : 60.0f;   /* energy error in dB */
+                    base = wt * gain_rec[sf] * gain_rec[sf] * D + p->xpen * pen * pen;
+                    cmin = band_bits(v, c->coef + off, n, bits);
+                }
+            }
+            if (base >= INF) { v8_store(nd[s], inf); v8_store(nd[s] + 8, inf); if (up) top = s; continue; }
             W->base[b][s] = base;
-            const int cmin = band_bits(v, c->coef + off, n, W->bits[b][s]);
-            int bmin = W->bits[b][s][cmin];
-            for (int cb = cmin + 1; cb < 12; ++cb) if (W->bits[b][s][cb] < bmin) bmin = W->bits[b][s][cb];
-            if (base + (float)bmin + 12.0f < limit) limit = base + (float)bmin + 12.0f;
-            if (!up) least = (float)bmin;
+            const v8 n0 = v8_blend(v8_from_u16(bits), inf, v8_load(cb_from[cmin])), n1 = v8_blend(v8_from_u16(bits + 8), inf, v8_load(cb_from[cmin] + 8));
+            const float bmin = v8_hmin(v8_min(n0, n1));
+            if (base + bmin + 12.0f < limit) limit = base + bmin + 12.0f;
+            if (!up) least = bmin;
             v8 t = v8_set1(tr[s]), b0 = v8_add(v8_load(m1[0]), t), b1 = v8_add(v8_load(m1[0] + 8), t);
             for (int q = 1; q < S; ++q) { t = v8_set1(tr[s - q]); b0 = v8_min(b0, v8_add(v8_load(m1[q]), t)); b1 = v8_min(b1, v8_add(v8_load(m1[q] + 8), t)); }
             const v8 vb = v8_set1(base);
-            b0 = v8_add(b0, v8_add(vb, v8_from_u16(W->bits[b][s]))); b1 = v8_add(b1, v8_add(vb, v8_from_u16(W->bits[b][s] + 8)));
-            v8_store(nd[s], v8_blend(b0, inf, v8_load(cb_from[cmin]))); v8_store(nd[s] + 8, v8_blend(b1, inf, v8_load(cb_from[cmin] + 8)));
+            v8_store(nd[s], v8_add(b0, v8_add(vb, n0))); v8_store(nd[s] + 8, v8_add(b1, v8_add(vb, n1)));
         }
     }
     /* Trace back without stored pointers: find the predecessor of the chosen state again */

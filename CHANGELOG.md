@@ -1,8 +1,14 @@
 # Changelog
 
-## Next version
+## 1.1.0 (2027-01-01)
 
-- `--slow` needs about 8 % less time and sounds the same.
+- Music with heavy bass: no more fluttering noise around the beats. Thanks to Squeller for the report and the sample.
+- Low chords that pulse no longer throb; they were mistaken for drum hits.
+- No bits are spent on side signals and very quiet bands that nobody can hear, so there are more for the rest.
+  48 and 64 kbit/s gain most, and `-b 48` no longer gives files up to 10 % too large.
+- Faster: the default mode by about 20 %, `--slow` by about 50 % (AVX2, one core).
+- `--slow` chooses block lengths better.
+- `-q` gives files as large as before on average; single files can differ.
 
 ## 1.0.2 (2026-12-31)
 

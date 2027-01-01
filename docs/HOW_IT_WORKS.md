@@ -3,14 +3,16 @@
 Output is plain MPEG-4 AAC-LC. Everything special is in how the encoder decides.
 
 1. **Transform.** MDCT with 1024 or 8 x 128 lines, sine window. An attack detector chooses short windows and groups them
-   around the attack; tonal sound needs a stronger attack, because it needs the resolution of the long window.
+   around the attack; tonal sound needs a stronger attack, because it needs the resolution of the long window. Low sound that
+   only pulses does not count as an attack.
 2. **Hearing model.** Energy, spreading, tonality and threshold in quiet give the noise each band may have. Tones get more
    precision than noise; to find them among low notes it looks beyond the narrow bands there. *FEAR*, taken from
    the LX-VOXEL codec, shifts it by how much pressure a band has on the ear. Bands that fluctuate within a block get less
-   noise, so that nothing smears.
+   noise, so that nothing smears. Short windows have very wide low bands; there the model looks inside the band, because bass
+   hides noise only close to itself.
 3. **TNS**, decided by calculation instead of a fixed prediction-gain limit: a filter is used when the bits it saves plus the
    pre-echo it avoids are worth more than its side information.
-4. **Mid/side** per band; **PNS** for noise-like high bands, with exact energy.
+4. **Mid/side** per band, and no bits for a side signal that nobody can hear; **PNS** for noise-like high bands, with exact energy.
 5. **Quantiser.** A Viterbi search over all bands finds scalefactors and codebooks *together*: bits for the values, section headers
    and scalefactor differences plus audible distortion. Single values are then moved so that each band keeps its energy. Quiet
    bands are coded sparsely instead of being left out, so there are no holes in the spectrum.
