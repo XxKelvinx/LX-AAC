@@ -36,7 +36,9 @@ typedef struct {
     float ltf[MAXB];                      /* log2 of the temporal flatness, <= 0 (short blocks: 0) */
     float ton[MAXB];                      /* tonality 0 (noise) .. 1 (tone) */
     float e0[MAXB], thr0[MAXB];           /* the channel itself (L or R), before mid/side */
-    unsigned char pnsok[MAXB];            /* may be replaced by noise */
+    float pns[MAXB];                      /* left to the decoder as noise when energy * pns <= allowed noise; 0: never */
+    float pns_db[MAXB];                   /* level of that noise */
+    float least[MAXB];                    /* least precision at high bitrates: noise / energy */
     float tfl[64];                        /* flatness relative to the TNS noise envelope */
     unsigned char intns[64];              /* band is inside the TNS filter */
     float nul[MAXB];                      /* left out below nul * allowed noise */
@@ -49,7 +51,7 @@ typedef struct {
     chframe ch[2];
     int ms_present;                       /* 0 none, 1 per band, 2 all */
     unsigned char ms[MAXB];
-    float coh[MAXB];                      /* coherence of L and R */
+    unsigned char ms0[MAXB];              /* the first choice, from the analysis: bands with noise keep it */
     double ms_off;                        /* slow mode: offset for which ms[] was chosen (1e9: not yet) */
     chframe alt[2];                       /* slow mode: the other representation of each band */
 } frame;
@@ -72,9 +74,10 @@ typedef struct {
 typedef struct {
     int slow, ms_search;                  /* ms_search: choose L/R or M/S by real cost */
     int planning;                         /* block planning of the slow mode: smaller trellis */
+    int fear, tries;                      /* use FEAR; scalefactors tried per band (standard mode) */
     float calm;                           /* fluctuating bands that can only be coded coarsely get quieter instead of smeared */
     float tilt;                           /* dB per octave more noise allowed towards high frequencies */
-    float pns_hz, pns_db;                 /* noise substitution: from this frequency on, this much quieter */
+    float pns_hz, pns_db, noise;          /* noise substitution: from this frequency on, this much quieter; preference in music */
     float dens;                           /* at least dens * n lines of a coded band can be non-zero */
     float ms_thr;                         /* allowed noise of M and S = ms_thr * min(L, R) */
     float tr_w, xpen;                     /* trellis: weight of distortion, energy error */
@@ -156,6 +159,13 @@ typedef struct {
     int sf, zero, noise;                  /* scalefactor of candidate 0 */
 } bcost;
 
+typedef struct {                          /* noise-likeness, over two long blocks */
+    int t;                                /* block t - 1 is known */
+    LXA_ALIGN(32) float power[2][FRAME + 8];
+    float lr[64], ll[64], rr[64];         /* products of the channels in the block before */
+    float like[64], coh[64], all;         /* 0..1: this band is noise; coherence of L and R; the whole sound is noise */
+} noise_state;
+
 typedef struct {                          /* per thread */
     LXA_ALIGN(32) float z[2056], vz[256][8], vX[2][128][8];
     LXA_ALIGN(32) float spec[2][FRAME + 8], fl[2][FRAME + 8];
@@ -167,6 +177,7 @@ typedef struct {                          /* per thread */
     int w0;                               /* block planning: first window of the only group */
     float cell[2][14][16];                /* block planning: masked energy per channel, window and short band */
     fear_state fear;
+    noise_state noise;
     tns_ch tch[2];
     tns_cand tcand[3][4];
     work W;

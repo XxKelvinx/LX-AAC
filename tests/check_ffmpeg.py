@@ -114,5 +114,20 @@ bass = 16000 * np.sin(2 * np.pi * 50 * t) + 900 * np.sin(2 * np.pi * 437 * t) + 
 for args in (["-b", "48"], ["-b", "48", "--slow"]):
     extra(snr(pulse, args, 300, 1000) > 45, "pulsing chord " + " ".join(args))
     extra(snr(bass, args, 300, 800) > 23, "tones above bass " + " ".join(args))
+
+
+def stereo(x, args):                                      # kbit/s and what a player gets
+    with tempfile.TemporaryDirectory() as d:
+        ff(["-y", "-f", "f32le", "-ar", "44100", "-ac", "2", "-i", "-", f"{d}/i.wav"], x.astype(np.float32).tobytes())
+        subprocess.run([EXE, f"{d}/i.wav", "-o", f"{d}/o.m4a", "--quiet"] + args, check=True)
+        y = np.frombuffer(ff(["-i", f"{d}/o.m4a", "-f", "f32le", "-"]).stdout, np.float32).reshape(-1, 2).astype(float)
+        return os.path.getsize(f"{d}/o.m4a") * 8 / len(x) * 44.1, y[:len(x)]
+
+
+noise = np.random.default_rng(4).normal(0, 0.1, (132300, 2))           # pure noise costs little, keeps its level and its width
+rate, y = stereo(noise, ["-q", "3"])
+extra(rate < 80 and abs(20 * np.log10(y.std() / noise.std())) < 0.5 and abs(np.corrcoef(y.T)[0, 1]) < 0.1, f"noise, {rate:.0f} kbit/s")
+rate, y = stereo(noise[:, [0, 0]], ["-q", "3"])
+extra(np.corrcoef(y.T)[0, 1] > 0.9, "noise in the middle")
 print(f"{len(cases)} files, {bad} failed")
 sys.exit(bad != 0)

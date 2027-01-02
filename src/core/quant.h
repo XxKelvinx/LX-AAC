@@ -223,6 +223,21 @@ INL void quantise(const chframe* c, int b, int sf, float E, float dmax, int* v, 
     if (*D <= dmax) match_energy(x, n, gain_inv[sf], v, D, R, E);
 }
 
+/* What the offset of the rate control does. At low bitrates it shifts the noise that the hearing model allows. With more bits
+ * that alone would waste them: the threshold in quiet leaves the highs to noise while the rest gets far more than it needs.
+ * So from about 110 kbit/s on the model counts less and less for bands that it would code more coarsely than with a
+ * signal-to-noise ratio of 3 dB (0 dB above 16 kHz), and from about 170 kbit/s on every band has at least that. */
+typedef struct { float k, trust; } level;
+INL level level_of(double offset_db) {
+    const double trust = (offset_db + 13) / 7;
+    const level v = {(float)pow(10.0, offset_db / 10.0), (float)(trust < 0 ? 0 : trust > 1 ? 1 : trust)};
+    return v;
+}
+INL float allowed(level v, float thr, float e, float least) {      /* noise of a band, never 0 */
+    const float T = thr * v.k, most = least * (e + 1e-9f);
+    return T <= most || v.trust == 1 ? T : most * fast_exp2(v.trust * fast_log2(T / most));
+}
+
 /* Factor on the target energy: a band that fluctuates in time and can only be coded coarsely (allowed noise T near the
  * band energy) gets quieter instead of filling its gaps with full energy. At most 6 dB. */
 INL float calm(const params* p, const chframe* c, int b, float T) {
@@ -262,17 +277,17 @@ INL const kept* known(const work* W, int b) {
  * that keeps the noise allowed) and ms are constants in every caller, so the compiler makes one copy per mode. */
 INL void code_channel(const params* p, const chframe* c, work* W, double offset_db, qres* r, const signed char* force, int final,
                       const int S, const int first, const int ms) {
-    const float k = (float)pow(10.0, offset_db / 10.0);
+    const level k = level_of(offset_db);
     const int nb = c->nb, shortw = c->seq == EIGHT_SHORT;
     int zero[MAXB], pick[MAXB], minsf = 256;
     r->J = 0;
     for (int b = 0; b < nb; ++b) {
-        const float T = c->thr[b] * k;
+        const float T = allowed(k, c->thr[b], c->e[b], c->least[b]);
         const int sil = !(force && force[b] == 1) && c->e[b] < p->silence[shortw] * (float)c->blen[b];
-        r->noise[b] = sil ? 0 : (force && force[b] >= 0) ? force[b] : (c->pnsok[b] && c->e[b] > 1e-3f && c->e[b] <= 0.5f * T);
+        r->noise[b] = sil ? 0 : (force && force[b] >= 0) ? force[b] : (c->pns[b] > 0 && c->e[b] > 1e-3f && c->e[b] * c->pns[b] <= T);
         zero[b] = sil || r->noise[b] || !(c->e[b] > c->nul[b] * T) || c->e[b] < 1e-6f;
         r->sf[b] = 0;
-        if (r->noise[b]) { r->nrg[b] = (int)lrint(2.0 * log2((c->e0[b] > 1e-3f ? c->e0[b] : 1e-3f) * calm(p, c, b, T)) - p->pns_db * 0.6643856); continue; }
+        if (r->noise[b]) { r->nrg[b] = (int)lrint(2.0 * log2((c->e0[b] > 1e-3f ? c->e0[b] : 1e-3f) * calm(p, c, b, T)) + c->pns_db[b] * 0.6643856); continue; }
         if (zero[b]) continue;
         const kept* K = ms ? known(W, b) : NULL;
         const int lo = K ? K->sf[b] + MS_STATES / 4 : sf_search(c, b, T);
@@ -302,7 +317,7 @@ INL void code_channel(const params* p, const chframe* c, work* W, double offset_
             continue;
         }
         if (r->sf[b] > minsf + 50) r->sf[b] = minsf + 50;
-        const float T = c->thr[b] * k, wt = p->tr_w * (float)n / T * (ms ? c->wr[b] : 1.0f), iwt = 1 / wt, et = c->e[b] * calm(p, c, b, T);
+        const float T = allowed(k, c->thr[b], c->e[b], c->least[b]), wt = p->tr_w * (float)n / T * (ms ? c->wr[b] : 1.0f), iwt = 1 / wt, et = c->e[b] * calm(p, c, b, T);
         const float* tr = W->tr[b] = last_b < 0 ? no_cost + MAXS : scf_cost + 512 + r->sf[b] - r->sf[last_b];
         last_b = b;
         /* From the most likely candidate outwards. One that costs 12 bits more than the best total so far cannot make up
@@ -389,7 +404,7 @@ INL void code_channel(const params* p, const chframe* c, work* W, double offset_
     for (int b = nb - 1; b >= 0; --b) {
         const int cb = r->cb[b];
         if (!zero[b]) { r->global_gain = r->sf[b]; r->J += W->base[b][pick[b]]; }
-        else if (ms) r->J += p->tr_w * (float)c->blen[b] * c->wr[b] * c->e[b] / (c->thr[b] * k);
+        else if (ms) r->J += p->tr_w * (float)c->blen[b] * c->wr[b] * c->e[b] / allowed(k, c->thr[b], c->e[b], c->least[b]);
         if (cb && cb != NOISE_HCB) bits += zero[b] ? zero_bits(cb, c->blen[b]) : W->bits[b][pick[b]][cb];
     }
     /* Scalefactors: every band with a codebook has one; empty ones repeat the previous. Noise bands carry their energy

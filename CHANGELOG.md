@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.1.1 (2027-01-02)
+
+- High bitrates: the highs above 14 kHz are coded instead of being replaced by noise, with bits that the rest did not need.
+  The change sets in at about 110 kbit/s and is complete from about 170 kbit/s on.
+- From 150 kbit/s on (stereo) the default mode leaves out the finer points of the model and of the search, which no longer pay
+  there: 10 to 35 % faster.
+- The automatic lowpass stays at 19.5 kHz from 128 to 256 kbit/s and rises above that; before it was 23 kHz from 192 on.
+- Noise substitution (PNS) judges how much a band really is noise. Pure noise is now mostly left to the decoder: white noise
+  needs about 60 instead of 140 kbit/s at `-q 3`, with the same level, liveliness and width. Blocks around attacks always keep
+  their real sound; noise that both channels share is substituted only where it is well masked, because FFmpeg
+  plays it too wide. Thanks to C. R. Helmrich for the idea.
+- `--slow` meets the bitrate better in short recordings.
+
 ## 1.1.0 (2027-01-01)
 
 - Music with heavy bass: no more fluttering noise around the beats. Thanks to Squeller for the report and the sample.

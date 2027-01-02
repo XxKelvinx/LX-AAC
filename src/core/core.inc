@@ -15,6 +15,7 @@
 #include "bitstream.h"
 #include "stereo.h"
 #include "tns.h"
+#include "noise.h"
 #include "analysis.h"
 
 static void core_init(void) {

@@ -125,12 +125,12 @@ static double table(const double t[][2], int n, double x) {
     return t[n - 1][1];
 }
 static int lowpass_auto(double kbps) {                      /* per channel */
-    static const double t[][2] = {{16, 8050}, {24, 10925}, {32, 13800}, {48, 17250}, {64, 19550}, {80, 21275}, {96, 23000}};
+    static const double t[][2] = {{16, 8050}, {24, 10925}, {32, 13800}, {48, 17250}, {64, 19550}, {128, 19550}, {192, 23000}};
     return (int)table(t, 7, kbps);
 }
 static double offset_guess(double kbps) {                   /* per channel, at 48 kHz */
-    static const double t[][2] = {{24, 20.8}, {32, 0.8}, {48, -5.3}, {64, -9.6}, {96, -17.5}, {128, -23}, {192, -34}};
-    return table(t, 7, kbps);
+    static const double t[][2] = {{24, 20.8}, {32, 0.8}, {48, -5.3}, {64, -9.6}, {80, -11.7}, {96, -15.7}, {128, -20.8}, {192, -32}};
+    return table(t, 8, kbps);
 }
 
 static double bark(double f) { return 13.0 * atan(0.00076 * f) + 3.5 * atan((f / 7500.0) * (f / 7500.0)); }
@@ -213,8 +213,11 @@ static params make_params(double kbps, int slow, int nch) {
     u = u < 0 ? 0 : u > 1 ? 1 : u;
     p.slow = slow; p.ms_search = slow && nch == 2;
     p.planning = 0;
+    /* With many bits every band is fine anyway: the finer points of the model and of the search no longer pay */
+    p.fear = kbps < 75; p.tries = kbps < 75 ? 7 : kbps < 120 ? 5 : 4;
     p.calm = (float)(0.5 + 0.5 * u); p.tilt = (float)(2.5 - 0.5 * u);
     p.pns_hz = (float)(10000.0 + 2000.0 * u); p.pns_db = (float)(1.5 + 0.5 * u);
+    p.noise = (float)(kbps < 32 ? 3 : kbps < 48 ? (48 - kbps) * 3 / 16 : 0);
     p.dens = (float)(0.05 + 0.03 * u);
     p.ms_thr = p.ms_search ? 0.45f : 0.5f;
     p.tr_w = slow ? 0.9f : 1.0f; p.xpen = slow ? 4.0f : 1.0f;
@@ -326,7 +329,7 @@ static int worker_make(worker* k, const setup* s, size_t bufsize) {
     for (int i = 0; i < s->nel; ++i) {
         k->w[i] = alloc64(sizeof(wctx) + (i ? 0 : sizeof(framebuf)), &k->raw[i]);
         if (!k->w[i]) { worker_free(k); return 0; }
-        k->w[i]->fear_t = -1;
+        k->w[i]->fear_t = k->w[i]->noise.t = -1;
     }
     framebuf* b = (framebuf*)(k->w[0] + 1);
     k->f = b->f; k->r = b->r;

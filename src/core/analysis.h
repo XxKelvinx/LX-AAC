@@ -73,10 +73,9 @@ static void prepare(const params* p, chframe* C) {
 }
 
 /* After the psychoacoustics: mid/side, where noise substitution is allowed, quantisation helpers */
-static void finish(const ectx* e, const wctx* w, int sh, frame* f) {
+static void finish(const ectx* e, const wctx* w, frame* f) {
     const params* p = &e->p;
     const int nch = e->nch, two = p->ms_search && nch == 2;
-    const bandtab* bt = &e->bt[sh];
     f->ms_present = 0; f->ms_off = 1e9;
     if (nch == 2) {
         /* mid/side where it lowers the perceptual entropy, the sum of log2(1 + energy / threshold) */
@@ -95,10 +94,11 @@ static void finish(const ectx* e, const wctx* w, int sh, frame* f) {
             }
             const float em = v8_sum(em8), es = v8_sum(es8), tl = L->thr[b], tr = R->thr[b], tm = p->ms_thr * (tl < tr ? tl : tr);
             const float el = L->e[b], er = R->e[b], lt = L->ltf[b] < R->ltf[b] ? L->ltf[b] : R->ltf[b];
-            f->coh[b] = fabsf(v8_sum(lr8)) / sqrtf(el * er + 1e-9f);
             const float tiny = es < 0.03f * em ? 0.5f : 0.0f;          /* hardly any side: no bits for it unless it is audible */
             const float fine = 4.37f;                                  /* at usual bitrates the noise ends up about 6 dB lower */
             f->ms[b] = (1.0 + em * fine / tm) * (1.0 + es * fine / tm) < (1.0 + el * fine / tl) * (1.0 + er * fine / tr);
+            if (L->seq == ONLY_LONG && !w->plan && w->noise.like[b] > 0.5f) f->ms[b] = 0;      /* may become noise */
+            f->ms0[b] = f->ms[b];
             if (two) {                          /* keep both representations */
                 chframe *A = &f->alt[0], *B = &f->alt[1], *M = f->ms[b] ? L : A, *S = f->ms[b] ? R : B, *P = f->ms[b] ? A : L, *Q = f->ms[b] ? B : R;
                 if (f->ms[b]) {
@@ -127,17 +127,12 @@ static void finish(const ectx* e, const wctx* w, int sh, frame* f) {
             A->seq = C->seq; A->ngroups = C->ngroups; memcpy(A->glen, C->glen, sizeof C->glen); A->maxsfb = C->maxsfb; A->nb = C->nb;
             memcpy(A->boff, C->boff, sizeof C->boff); memcpy(A->blen, C->blen, sizeof C->blen); memcpy(A->ton, C->ton, sizeof C->ton);
             memcpy(A->e0, C->e0, sizeof C->e0); memcpy(A->thr0, C->thr0, sizeof C->thr0); A->tns_on = C->tns_on; A->tns = C->tns;
-            memcpy(A->tfl, C->tfl, sizeof C->tfl); memcpy(A->intns, C->intns, sizeof C->intns);
+            memcpy(A->least, C->least, sizeof C->least); memcpy(A->tfl, C->tfl, sizeof C->tfl); memcpy(A->intns, C->intns, sizeof C->intns);
         }
     for (int cc = 0; cc < (two ? 4 : nch); ++cc) {
         const int c = cc & 1, flip = cc >> 1;
         chframe* C = flip ? &f->alt[c] : &f->ch[c];
-        for (int b = 0; b < C->nb; ++b) {
-            /* noise substitution: hardly tonal, steady, high enough; as M/S only where L and R are coherent */
-            const int s = b % C->maxsfb, ms = nch == 2 && f->ms[b] != flip;
-            C->pnsok[b] = !sh && !w->plan && !e->lfe && bt->fc[s] >= p->pns_hz && C->ton[b] <= 0.25f && (C->tns_on && C->intns[s] ? C->tfl[s] : w->tflat[c][s]) >= 0.6f
-                          && !(ms && (f->coh[b] < 0.3f || f->ch[0].ton[b] > 0.25f || f->ch[1].ton[b] > 0.25f));
-        }
+        for (int b = 0; b < C->nb; ++b) noise_choice(e, w, f, C, c, b, nch == 2 && f->ms[b] != flip);
         prepare(p, C);
     }
 }
@@ -182,17 +177,18 @@ static void build_frame(const ectx* e, wctx* w, int seq, int ng, const int* glen
             if (sh && !e->lfe) uneven_masking(C, g * bt->nb, bt, glen[g]);
             if (sh && e->cut) cut_band(C, g * bt->nb + bt->nb - 1, glen[g], e->cut);
         }
+        for (int b = 0; b < C->nb; ++b) C->least[b] = bt->fc[b % bt->nb] < 16000 ? 0.5f : 1.0f;
         memcpy(C->e0, C->e, sizeof C->e); memcpy(C->thr0, C->thr, sizeof C->thr);
     }
     if (!sh && !w->plan && !e->lfe) tns(e, w, seq, f);
-    finish(e, w, sh, f);
+    finish(e, w, f);
 }
 
 /* Block t completely (independent of the offset of the rate control) */
 static void analyse(const ectx* e, wctx* w, int t, frame* f) {
     const int nch = e->nch, seq = e->seq[t];
     float press[FEAR_BANDS] = {0};
-    if (w->fear_t != t && !e->lfe) {            /* starting here: catch up on the two blocks before */
+    if (w->fear_t != t && e->p.fear && !e->lfe) {     /* starting here: catch up on the two blocks before */
         fear_reset(&w->fear);
         for (int u = t > 2 ? t - 2 : 0; u < t; ++u) {
             for (int c = 0; c < nch; ++c) spectrum(e, w, u, c, 0, e->seq[u]);
@@ -200,10 +196,16 @@ static void analyse(const ectx* e, wctx* w, int t, frame* f) {
         }
     }
     w->fear_t = t + 1;
+    const int judge = seq == ONLY_LONG && t > 0;
+    if (judge && !e->lfe && w->noise.t != t) {
+        for (int c = 0; c < nch; ++c) spectrum(e, w, t - 1, c, 0, e->seq[t - 1]);
+        noise_look(e, w, t - 1, 0);
+    }
     for (int c = 0; c < nch; ++c) {
         for (int b = 0; b < 64; ++b) w->tflat[c][b] = 1.0f;
         spectrum(e, w, t, c, 1, seq);
     }
+    if (seq != EIGHT_SHORT && !e->lfe) noise_look(e, w, t, judge);
     int ng = 1, glen[8] = {8};                  /* groups: before the attack | from the attack on */
     if (seq == EIGHT_SHORT) {
         const int a = e->attack[t] >= 0 ? e->attack[t] : 0;
@@ -216,7 +218,7 @@ static void analyse(const ectx* e, wctx* w, int t, frame* f) {
             glen[ng++] = 8 - a;
         }
     }
-    if (!e->lfe) fear_pressure(&w->fear, w->fl[0], w->fl[nch - 1], e->coded_bins, press);
+    if (e->p.fear && !e->lfe) fear_pressure(&w->fear, w->fl[0], w->fl[nch - 1], e->coded_bins, press);
     build_frame(e, w, seq, ng, glen, press, f);
 }
 

@@ -10,7 +10,7 @@ static void swap_band(frame* f, int b) {      /* L/R <-> M/S */
         for (int i = C->boff[b]; i < C->boff[b] + C->blen[b]; ++i) { SWP(float, C->coef[i], A->coef[i]); SWP(float, C->a[i], A->a[i]); }
         SWP(float, C->e[b], A->e[b]); SWP(float, C->thr[b], A->thr[b]); SWP(float, C->amax[b], A->amax[b]); SWP(float, C->s05[b], A->s05[b]);
         SWP(float, C->ltf[b], A->ltf[b]); SWP(float, C->wr[b], A->wr[b]); SWP(float, C->nul[b], A->nul[b]); SWP(float, C->add[b], A->add[b]);
-        SWP(short, C->sfmin[b], A->sfmin[b]); SWP(short, C->sfmax[b], A->sfmax[b]); SWP(unsigned char, C->pnsok[b], A->pnsok[b]);
+        SWP(short, C->sfmin[b], A->sfmin[b]); SWP(short, C->sfmax[b], A->sfmax[b]); SWP(float, C->pns[b], A->pns[b]); SWP(float, C->pns_db[b], A->pns_db[b]);
     }
 }
 static void set_present(frame* f) {
@@ -19,10 +19,13 @@ static void set_present(frame* f) {
     f->ms_present = n == 0 ? 0 : n == f->ch[0].nb ? 2 : 1;
 }
 
+/* M/S band, channel L or R: may it be left to the decoder as noise? */
+INL int masked_noise(const chframe* c, int b, level k) { return c->pns[b] > 0 && c->e0[b] * c->pns[b] <= allowed(k, c->thr0[b], c->e0[b], c->least[b]); }
+
 /* Cost of every scalefactor candidate and codebook of one band in one representation (as in code_channel) */
-static void band_cost(const params* p, const chframe* c, int b, float k, int minsf, bcost* o, kept* K) {
+static void band_cost(const params* p, const chframe* c, int b, level k, int minsf, bcost* o, kept* K) {
     enum { S = MS_STATES, FIRST = -(MS_STATES / 4) };
-    const float T = c->thr[b] * k;
+    const float T = allowed(k, c->thr[b], c->e[b], c->least[b]);
     const int n = c->blen[b];
     K->sf[b] = -1;
     if (o->zero) {
@@ -81,7 +84,7 @@ static float ms_step(float (*m1)[NC], const bcost* o, int last, float (*nd)[NC])
 static void ms_viterbi(const params* p, wctx* wk, frame* f, double offset_db) {
     enum { S = MS_STATES };
     bcost (*B)[2][2] = wk->B;
-    const float k = (float)pow(10.0, offset_db / 10.0), ik = 1.0f / k;
+    const level k = level_of(offset_db);
     const chframe* C0 = &f->ch[0];
     const int nb = C0->nb, shortw = C0->seq == EIGHT_SHORT;
     const float sec = (float)(4 + section_len_bits(1, shortw));
@@ -90,28 +93,29 @@ static void ms_viterbi(const params* p, wctx* wk, frame* f, double offset_db) {
     memset(prev, 0, sizeof prev);
     for (int b = 0; b < nb; ++b) {
         fix[b] = 0;
-        float pe[2];
+        float pe[2], T[2][2];
         for (int m = 0; m < 2; ++m) {
             const chframe* X = m != f->ms[b] ? f->alt : f->ch;
-            pe[m] = 0.5f * (float)C0->blen[b] * fast_log2((1.0f + X[0].e[b] / X[0].thr[b] * ik) * (1.0f + X[1].e[b] / X[1].thr[b] * ik));
+            for (int c = 0; c < 2; ++c) T[m][c] = allowed(k, X[c].thr[b], X[c].e[b], X[c].least[b]);
+            pe[m] = 0.5f * (float)C0->blen[b] * fast_log2((1.0f + X[0].e[b] / T[m][0]) * (1.0f + X[1].e[b] / T[m][1]));
         }
         skip[b][0] = pe[0] > pe[1] + 15; skip[b][1] = pe[1] > pe[0] + 15;       /* clearly worse: do not even try */
         for (int m = 0; m < 2; ++m) {
-            if (skip[b][m] && m != f->ms[b]) continue;           /* the current one is needed for the noise decision */
+            if (skip[b][m] && m != f->ms0[b]) continue;          /* the first one is needed for the noise decision */
             const chframe* X = m != f->ms[b] ? f->alt : f->ch;
             const float n = (float)C0->blen[b];
             int nz = 0, sil[2];
             for (int c = 0; c < 2; ++c) {
-                nz |= (m ? X[c].pnsok[b] && X[c].e0[b] <= 0.5f * X[c].thr0[b] * k : X[c].pnsok[b] && X[c].e[b] > 1e-3f && X[c].e[b] <= 0.5f * X[c].thr[b] * k) << c;
+                nz |= (m ? masked_noise(&X[c], b, k) : X[c].pns[b] > 0 && X[c].e[b] > 1e-3f && X[c].e[b] * X[c].pns[b] <= T[m][c]) << c;
                 sil[c] = X[c].e[b] < p->silence[shortw] * n;
             }
             if (m && nz == 3 && X[0].e0[b] < p->silence[0] * n && X[1].e0[b] < p->silence[0] * n) nz = 0;
             for (int c = 0; c < 2; ++c) {
                 bcost* o = &B[b][m][c];
                 o->noise = m ? nz == 3 : (nz >> c & 1) && !sil[c];
-                o->zero = o->noise || sil[c] || !(X[c].e[b] > X[c].nul[b] * X[c].thr[b] * k) || X[c].e[b] < 1e-6f;
+                o->zero = o->noise || sil[c] || !(X[c].e[b] > X[c].nul[b] * T[m][c]) || X[c].e[b] < 1e-6f;
                 fix[b] |= (unsigned char)o->noise; o->sf = 0;
-                if (!o->zero) { o->sf = sf_search(&X[c], b, X[c].thr[b] * k); if (o->sf < minsf) minsf = o->sf; }
+                if (!o->zero) { o->sf = sf_search(&X[c], b, T[m][c]); if (o->sf < minsf) minsf = o->sf; }
             }
         }
     }
@@ -128,7 +132,7 @@ static void ms_viterbi(const params* p, wctx* wk, frame* f, double offset_db) {
         int al2[2], last2[2][2] = {{-1, -1}, {-1, -1}};
         float bc2[2][2] = {{0, 0}, {0, 0}};
         for (int m = 0; m < 2; ++m) {
-            al2[m] = fix[b] ? m == f->ms[b] : !skip[b][m];
+            al2[m] = fix[b] ? m == f->ms0[b] : !skip[b][m];
             if (!al2[m]) continue;
             for (int c = 0; c < 2; ++c) band_cost(p, m != f->ms[b] ? &f->alt[c] : &f->ch[c], b, k, minsf, &B[b][m][c], &wk->K[m][c]);
             float best = 2e30f;
@@ -152,7 +156,9 @@ static void ms_viterbi(const params* p, wctx* wk, frame* f, double offset_db) {
 
 /* ------------------------------------------------------------------ one element at a given offset */
 
-static NOINL void code_fast(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 7, -3, 0); }
+static NOINL void code_7(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 7, -3, 0); }
+static NOINL void code_5(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 5, -2, 0); }
+static NOINL void code_4(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 4, -2, 0); }
 static NOINL void code_plan(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 8, -2, 0); }
 static NOINL void code_slow(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 18, -6, 0); }
 static NOINL void code_slow_ms(const params* p, const chframe* c, work* W, double off, qres* r, const signed char* f, int fin) { code_channel(p, c, W, off, r, f, fin, 18, -6, 1); }
@@ -172,19 +178,19 @@ static int frame_bits(const ectx* e, wctx* w, frame* f, double off, qres* r, int
     if (nch == 2 && f->ms_present) {
         /* M/S bands: noise only in both channels at once; the decoder then uses the same noise for L and R with the
          * energies of L and R */
-        const float k = (float)pow(10.0, off / 10.0);
+        const level k = level_of(off);
         const chframe *L = &f->ch[0], *R = &f->ch[1];
         for (int b = 0; b < L->nb; ++b) {
             if (!f->ms[b]) { force[0][b] = force[1][b] = -1; continue; }
             const float sil = p->silence[0] * (float)L->blen[b];
-            const int n = L->pnsok[b] && R->pnsok[b] && L->e0[b] <= 0.5f * L->thr0[b] * k && R->e0[b] <= 0.5f * R->thr0[b] * k;
+            const int n = masked_noise(L, b, k) && masked_noise(R, b, k);
             force[0][b] = force[1][b] = (signed char)(n && !(L->e0[b] < sil && R->e0[b] < sil));
         }
         fp[0] = force[0]; fp[1] = force[1];
     }
     for (int c = 0; c < nch; ++c) {
         if (search) { w->W.K[0] = &w->K[0][c]; w->W.K[1] = &w->K[1][c]; w->W.ms = f->ms; }
-        (!p->slow ? code_fast : p->planning ? code_plan : p->ms_search ? code_slow_ms : code_slow)(p, &f->ch[c], &w->W, off, &r[c], fp[c], final);
+        (!p->slow ? (p->tries == 7 ? code_7 : p->tries == 5 ? code_5 : code_4) : p->planning ? code_plan : p->ms_search ? code_slow_ms : code_slow)(p, &f->ch[c], &w->W, off, &r[c], fp[c], final);
     }
 
     const chframe* c0 = &f->ch[0];

@@ -3,7 +3,7 @@
 #   cmake -B build -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build --config Release
 cmake_minimum_required(VERSION 3.13)
-project(lxaac VERSION 1.1.0 LANGUAGES C)
+project(lxaac VERSION 1.1.1 LANGUAGES C)
 
 option(BUILD_SHARED_LIBS "Build a shared library" OFF)
 option(LXAAC_BUILD_CLI "Build the lxaac program" ON)

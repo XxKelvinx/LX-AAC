@@ -93,11 +93,12 @@ A 4-minute song (48 kHz stereo, 128 kbit/s, reading and writing included) on an 
 
 | | time | times faster than playing it |
 |---|---|---|
-| one core, AVX2 | 0.58 s | 410 |
-| one core, SSE2 | 0.72 s | 330 |
-| one core, plain C | 1.15 s | 210 |
-| one core, `--slow` | 1.64 s | 150 |
-| all cores | 0.074 s | 3200 |
+| one core, AVX2 | 0.62 s | 390 |
+| one core, AVX2, 256 kbit/s | 0.54 s | 440 |
+| one core, SSE2 | 0.78 s | 310 |
+| one core, plain C | 1.21 s | 200 |
+| one core, `--slow` | 1.81 s | 130 |
+| all cores | 0.078 s | 3100 |
 
 ## What it keeps
 

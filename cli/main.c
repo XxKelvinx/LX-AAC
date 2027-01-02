@@ -46,7 +46,7 @@ static const char help[] =
     "                      stereo: 1 about 64, 2 96, 3 128, 4 192, 5 256 kbit/s\n"
     "  -s, --slow          better quality at the same bitrate, takes about 3 times as long\n"
     "  --lowpass HZ        cut off everything above, for example 16000\n"
-    "                      (default: from the bitrate; stereo: 96 about 17000, 128 about 20000)\n"
+    "                      (default: from the bitrate; stereo: 96 about 17000, from 128 to 256 19500)\n"
     "\n"
     "Files\n"
     "  -o, --output NAME   output file or folder; \"-\" writes to stdout\n"

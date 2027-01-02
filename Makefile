@@ -4,7 +4,7 @@
 #   make test            self test
 #   make install         to PREFIX (default /usr/local)
 #   make C_ONLY=1        plain C, no SIMD variants
-VERSION := 1.1.0
+VERSION := 1.1.1
 ifeq ($(origin CC),default)
 CC      := gcc
 endif
