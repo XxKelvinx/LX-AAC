@@ -42,7 +42,7 @@ static const char help[] =
     "Quality\n"
     "  -b, --bitrate N     kbit/s, all channels together (default: 64 per channel)\n"
     "                      stereo: 96 small, 128 good, 192 very good, 256 to be on the safe side\n"
-    "  -q, --quality N     1 to 5: constant quality, the bitrate follows the music\n"
+    "  -q, --quality N     1 to 5, also steps like 2.5: constant quality, the bitrate follows the music\n"
     "                      stereo: 1 about 64, 2 96, 3 128, 4 192, 5 256 kbit/s\n"
     "  -s, --slow          better quality at the same bitrate, takes about 3 times as long\n"
     "  --lowpass HZ        cut off everything above, for example 16000\n"

@@ -65,9 +65,9 @@ typedef struct lxaac_config {
     int channels;       /* 1 mono, 2 stereo, 3 L R C, 4 L R C Cs, 5 L R C Ls Rs, 6 L R C LFE Ls Rs (order of WAV files) */
     int format;         /* enum lxaac_format, default LXAAC_S16 */
     int bitrate;        /* average bit/s of all channels together; default 64000 per channel, 5.1: 320000 */
-    float quality;      /* 0: use bitrate. 1 to 5: constant quality with variable bitrate, stereo at 1 about 64, 2 96, 3 128,
+    float quality;      /* 0: use bitrate. 1 to 5, also in between: constant quality, variable bitrate; stereo at 1 about 64, 2 96, 3 128,
                            4 192, 5 256 kbit/s */
-    int slow;           /* 1: higher quality at the same bitrate, about four times slower */
+    int slow;           /* 1: higher quality at the same bitrate, about three times slower */
     int lowpass;        /* highest frequency in Hz, 0: from the bitrate */
     int adts;           /* 1: packets carry an ADTS header (.aac files, streaming); 0: raw, for MP4 and other containers */
     int threads;        /* lxaac_encode_all only; 0: all cores but one */

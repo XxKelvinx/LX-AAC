@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Help and README say that `-q` takes steps in between, such as `-q 2.5`.
+
 ## 1.1.2 (2027-01-02)
 
 - `--tag NAME=VALUE` adds any tag, as often as you like. Thanks to Squeller for the idea.

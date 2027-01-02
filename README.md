@@ -35,6 +35,9 @@ It reads WAV, FLAC and AIFF, any bit depth, mono to 5.1. Title, artist, cover an
 | `-b 192` | very good |
 | `-b 256` | to be on the safe side |
 
+**Or constant quality:** with `-q` every song gets the bitrate it needs. It goes from 1 to 5, with any step in between, such as
+`-q 2.5`. On average, for stereo: 1 about 64 kbit/s, 2 about 96, 3 about 128, 4 about 192, 5 about 256.
+
 **Something else?** `lxaac --help` shows every option.
 
 **MP3, video, any other format?** Let FFmpeg read it:
