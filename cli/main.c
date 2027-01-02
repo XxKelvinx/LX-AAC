@@ -397,7 +397,7 @@ static int run(int argc, char** argv) {
     static const struct { const char *opt, *key; } tag_opt[] = {
         {"--title", "TITLE"}, {"--artist", "ARTIST"}, {"--album", "ALBUM"}, {"--album-artist", "ALBUMARTIST"}, {"--date", "DATE"}, {"--year", "DATE"},
         {"--genre", "GENRE"}, {"--track", "TRACKNUMBER"}, {"--disc", "DISCNUMBER"}, {"--composer", "COMPOSER"}, {"--comment", "COMMENT"}};
-    options O, *o = &O;
+    static options O, *o = &O;
     const char* output = NULL;
     int missing = 0, only_files = 0, inputs = 0, folders = 0;
     memset(o, 0, sizeof *o);

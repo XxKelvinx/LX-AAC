@@ -273,10 +273,10 @@ INL const kept* known(const work* W, int b) {
     return K && K->sf[b] >= 0 ? K : NULL;
 }
 
-/* One channel at a given offset. S (candidates per band), first (the finest one, relative to the coarsest scalefactor
- * that keeps the noise allowed) and ms are constants in every caller, so the compiler makes one copy per mode. */
-INL void code_channel(const params* p, const chframe* c, work* W, double offset_db, qres* r, const signed char* force, int final,
-                      const int S, const int first, const int ms) {
+/* One channel at a given offset. S: candidates per band; first: the finest one, relative to the coarsest scalefactor that
+ * keeps the noise allowed; ms: mid/side was chosen by real cost. A copy for every mode would be larger, but not faster. */
+static void code_channel(const params* p, const chframe* c, work* W, double offset_db, qres* r, const signed char* force, int final) {
+    const int S = p->planning ? 8 : p->slow ? 18 : p->tries, first = S == 18 ? -6 : S == 7 ? -3 : -2, ms = p->ms_search && !p->planning;
     const level k = level_of(offset_db);
     const int nb = c->nb, shortw = c->seq == EIGHT_SHORT;
     int zero[MAXB], pick[MAXB], minsf = 256;

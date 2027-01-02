@@ -19,10 +19,12 @@ lxaac song.flac                 # makes song.m4a (128 kbit/s)
 lxaac -b 192 song.flac          # better quality, larger file
 lxaac -b 192 MyAlbum            # the whole folder
 lxaac -s song.flac              # takes about 3 times as long, sounds better at the same size
+lxaac --tag "MOOD=calm" song.flac                       # adds a tag of your own: NAME=VALUE
+lxaac -q 3 --tag "ENCODER SETTINGS=-q 3" song.flac      # notes the options in the file
 ```
 
-It reads WAV, FLAC and AIFF, any bit depth, mono to 5.1. Title, artist, cover and all other tags are kept, and
-`--tag "NAME=VALUE"` adds your own. Existing files are never overwritten unless you say `-y`. Albums play without gaps.
+It reads WAV, FLAC and AIFF, any bit depth, mono to 5.1. Title, artist, cover and all other tags are kept;
+`--tag` adds your own and can be given several times. Existing files are never overwritten unless you say `-y`. Albums play without gaps.
 
 **Which bitrate?** For stereo:
 

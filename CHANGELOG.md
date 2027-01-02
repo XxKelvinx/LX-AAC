@@ -4,6 +4,7 @@
 
 - `--tag NAME=VALUE` adds any tag, as often as you like. Thanks to Squeller for the idea.
 - Options can be written as `--option=value` too.
+- The program is a quarter smaller, about as small as 1.0.0, and as fast as before. Thanks to C. R. Helmrich for noticing.
 
 The sound is the same as in 1.1.1, bit by bit.
 
