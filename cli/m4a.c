@@ -62,7 +62,7 @@ static void write_tags(buf* b, const tags* t, const char* gapless) {
         {"GENRE", "\251gen"}, {"COMMENT", "\251cmt"}, {"DESCRIPTION", "\251cmt"}, {"COPYRIGHT", "cprt"}, {"LYRICS", "\251lyr"}, {"UNSYNCEDLYRICS", "\251lyr"},
         {"GROUPING", "\251grp"}, {"TITLESORT", "sonm"}, {"ARTISTSORT", "soar"}, {"ALBUMSORT", "soal"}, {"ALBUMARTISTSORT", "soaa"}, {"COMPOSERSORT", "soco"}};
     static const char* const skip[] = {"TRACKNUMBER", "TRACKTOTAL", "TOTALTRACKS", "DISCNUMBER", "DISCTOTAL", "TOTALDISCS", "BPM", "COMPILATION", "ENCODER",
-                                       "ENCODED-BY", "ALBUM ARTIST", "YEAR", "METADATA_BLOCK_PICTURE", "WAVEFORMATEXTENSIBLE_CHANNEL_MASK"};
+                                       "ALBUM ARTIST", "YEAR", "METADATA_BLOCK_PICTURE", "WAVEFORMATEXTENSIBLE_CHANNEL_MASK"};
     enum { NM = sizeof map / sizeof *map };
     const size_t udta = box(b, "udta"), meta = fullbox(b, "meta", 0), h = fullbox(b, "hdlr", 0);
     u32(b, 0); str(b, "mdir"); str(b, "appl"); zero(b, 9);
@@ -87,7 +87,9 @@ static void write_tags(buf* b, const tags* t, const char* gapless) {
     if (v && atoi(v) > 0) { const uint8_t x[2] = {(uint8_t)(atoi(v) >> 8), (uint8_t)atoi(v)}; item(b, "tmpo", 21, x, 2); }
     v = tags_get(t, "COMPILATION");
     if (v && atoi(v) > 0) { const uint8_t x = 1; item(b, "cpil", 21, &x, 1); }
-    item(b, "\251too", 1, "LX-AAC " LXAAC_VERSION, strlen("LX-AAC " LXAAC_VERSION));
+    v = tags_get(t, "ENCODER");
+    if (!v) v = "LX-AAC " LXAAC_VERSION;
+    item(b, "\251too", 1, v, strlen(v));
     if (t->cover) item(b, "covr", is_image(t->cover, t->cover_size), t->cover, t->cover_size);
     freeform(b, "iTunSMPB", gapless);
     for (int i = 0; i < t->n; ++i) {                          /* everything else, ReplayGain for example, under its own name */

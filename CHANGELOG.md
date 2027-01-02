@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.2 (2027-01-02)
+
+- `--tag NAME=VALUE` adds any tag, as often as you like. Thanks to Squeller for the idea.
+- Options can be written as `--option=value` too.
+
+The sound is the same as in 1.1.1, bit by bit.
+
 ## 1.1.1 (2027-01-02)
 
 - High bitrates: the highs above 14 kHz are coded instead of being replaced by noise, with bits that the rest did not need.

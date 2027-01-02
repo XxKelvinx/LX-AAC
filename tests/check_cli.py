@@ -109,6 +109,10 @@ with tempfile.TemporaryDirectory() as d:
     a, b = open(p("a.m4a"), "rb").read(), open(p("b.m4a"), "rb").read()
     check(b"aART" in a and b"Somebody" in a and b"1999" in a and b"One" in a, "tags are kept")
     check(b"Somebody" not in b and b"1999" not in b and b"One" in b, "removed tags stay away")
+    r = run(p("t.flac"), "-o", p("c.m4a"), "--tag=LossyWav=5", "--tag", "My tag=a=b \u00e4", "--tag", "YEAR=2001", "--tag", "artist=A", "--tag", "ARTIST=B")
+    c = open(p("c.m4a"), "rb").read()
+    check(r.returncode == 0 and b"LOSSYWAV" in c and b"MY TAG" in c and "a=b \u00e4".encode() in c and b"2001" in c and b"1999" not in c and b"A; B" in c and b"One" in c, "own tags")
+    check(run(p("t.flac"), "-o", p("e.m4a"), "--tag", "no value").returncode == 2 and run(p("t.flac"), "--slow=1").returncode == 2, "wrong --tag")
 
     if os.name == "posix" and os.getuid():
         os.chmod(p("D1"), 0)

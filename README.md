@@ -21,8 +21,8 @@ lxaac -b 192 MyAlbum            # the whole folder
 lxaac -s song.flac              # takes about 3 times as long, sounds better at the same size
 ```
 
-It reads WAV, FLAC and AIFF, any bit depth, mono to 5.1. Title, artist, cover and all other tags are kept. Existing files
-are never overwritten unless you say `-y`. Albums play without gaps.
+It reads WAV, FLAC and AIFF, any bit depth, mono to 5.1. Title, artist, cover and all other tags are kept, and
+`--tag "NAME=VALUE"` adds your own. Existing files are never overwritten unless you say `-y`. Albums play without gaps.
 
 **Which bitrate?** For stereo:
 

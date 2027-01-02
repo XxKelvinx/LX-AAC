@@ -56,6 +56,7 @@ static const char help[] =
     "Tags are taken over from the input. To set them yourself:\n"
     "  --title T  --artist A  --album A  --album-artist A  --date D  --genre G\n"
     "  --track 3/12  --disc 1/2  --composer C  --comment C  --cover PICTURE.jpg\n"
+    "  --tag NAME=VALUE    any other tag, as often as you like, for example --tag \"MOOD=calm\"\n"
     "  --no-tags           leave all tags out\n"
     "\n"
     "Rarely needed\n"
@@ -330,12 +331,16 @@ static int encode_file(options* o, const work_item* it, int threads) {
     if (e) { report(o, 1, "%s: %s", show, lxaac_strerror(e)); audio_free(&a); return -1; }
 
     if (o->no_tags) tags_free(&a.tag);
+    tags_set(&a.tag, "ENCODER", ""); tags_set(&a.tag, "ENCODED-BY", "");               /* these spoke of the input */
     for (int i = 0; i < o->set.n; ++i) {
         const char* k = o->set.t[i].key;
-        tags_set(&a.tag, k, o->set.t[i].value);
+        tags_set(&a.tag, k, "");
         if (!strcmp(k, "ALBUMARTIST")) tags_set(&a.tag, "ALBUM ARTIST", "");       /* other names of the same tag */
         if (!strcmp(k, "DATE")) tags_set(&a.tag, "YEAR", "");
+        if (!strcmp(k, "TRACKTOTAL")) tags_set(&a.tag, "TOTALTRACKS", "");
+        if (!strcmp(k, "DISCTOTAL")) tags_set(&a.tag, "TOTALDISCS", "");
     }
+    for (int i = 0; i < o->set.n; ++i) tags_add(&a.tag, o->set.t[i].key, strlen(o->set.t[i].key), o->set.t[i].value, strlen(o->set.t[i].value));
     if (o->set.cover) { free(a.tag.cover); a.tag.cover = NULL; tags_cover(&a.tag, o->set.cover, o->set.cover_size); }
 
     /* written under another name first, so a broken file never looks like a finished one */
@@ -374,6 +379,20 @@ static void task(void* v, int w, int i) {
 
 static int number(const char* s, double* v) { char* e; *v = strtod(s, &e); if (*e == 'k' || *e == 'K') ++e; return e != s && !*e; }
 
+/* "NAME=VALUE" -> the name as FLAC files have it, or NULL */
+static char* tag_name(const char* s) {
+    static const char* const same[][2] = {{"YEAR", "DATE"}, {"ALBUM ARTIST", "ALBUMARTIST"}, {"TOTALTRACKS", "TRACKTOTAL"}, {"TOTALDISCS", "DISCTOTAL"}};
+    const char* eq = strchr(s, '=');
+    if (!eq || eq == s) return NULL;
+    char* n = text("%.*s", (int)(eq - s), s);
+    for (char* c = n; *c; ++c) {
+        if (*c < 32 || *c > 126) { free(n); return NULL; }
+        if (*c >= 'a' && *c <= 'z') *c -= 32;
+    }
+    for (size_t k = 0; k < sizeof same / sizeof *same; ++k) if (!strcmp(n, same[k][0])) { free(n); return text("%s", same[k][1]); }
+    return n;
+}
+
 static int run(int argc, char** argv) {
     static const struct { const char *opt, *key; } tag_opt[] = {
         {"--title", "TITLE"}, {"--artist", "ARTIST"}, {"--album", "ALBUM"}, {"--album-artist", "ALBUMARTIST"}, {"--date", "DATE"}, {"--year", "DATE"},
@@ -400,17 +419,22 @@ static int run(int argc, char** argv) {
         if (IS("-y", "--overwrite")) { o->overwrite = 1; continue; }
         if (!strcmp(a, "--quiet")) { o->quiet = 1; continue; }
         if (!strcmp(a, "--no-tags")) { o->no_tags = 1; continue; }
+        char opt[32];
+        const char* eq = a[1] == '-' ? strchr(a, '=') : NULL;       /* --option=value is the same as --option value */
+        if (eq) { snprintf(opt, sizeof opt, "%.*s", (int)(eq - a), a); a = opt; }
         while (k < (int)(sizeof tag_opt / sizeof *tag_opt) && strcmp(a, tag_opt[k].opt)) ++k;
         const int is_tag = k < (int)(sizeof tag_opt / sizeof *tag_opt);
         const int is_num = IS("-b", "--bitrate") || !strcmp(a, "--kbps") || IS("-q", "--quality") || !strcmp(a, "--lowpass") || !strcmp(a, "--rate") || !strcmp(a, "--threads");
-        if (!is_tag && !is_num && !IS("-o", "--output") && strcmp(a, "--cover") && strcmp(a, "--cpu")) { fprintf(stderr, "unknown option: %s   (lxaac --help shows all)\n", a); return 2; }
-        if (i + 1 >= argc) { fprintf(stderr, "%s needs a value   (lxaac --help shows an example)\n", a); return 2; }
-        const char* x = argv[++i];
+        if (!is_tag && !is_num && !IS("-o", "--output") && strcmp(a, "--cover") && strcmp(a, "--tag") && strcmp(a, "--cpu")) { fprintf(stderr, "unknown option: %s   (lxaac --help shows all)\n", a); return 2; }
+        if (!eq && i + 1 >= argc) { fprintf(stderr, "%s needs a value   (lxaac --help shows an example)\n", a); return 2; }
+        const char* x = eq ? eq + 1 : argv[++i];
         if (is_num && !number(x, &v)) { fprintf(stderr, "%s: \"%s\" is not a number\n", a, x); return 2; }
-        if (is_tag) {
+        if (is_tag || !strcmp(a, "--tag")) {
+            char* name = is_tag ? text("%s", tag_opt[k].key) : tag_name(x);
+            if (!name) { fprintf(stderr, "--tag: give NAME=VALUE, for example --tag \"MOOD=calm\"; the name in plain letters\n"); return 2; }
             tag* t = realloc(o->set.t, sizeof *t * (size_t)(o->set.n + 1));
             if (!t) return 1;
-            o->set.t = t; t[o->set.n].key = text("%s", tag_opt[k].key); t[o->set.n++].value = text("%s", x);
+            o->set.t = t; t[o->set.n].key = name; t[o->set.n++].value = text("%s", is_tag ? x : strchr(x, '=') + 1);
         } else if (IS("-o", "--output")) output = x;
         else if (!strcmp(a, "--cpu")) { if (!lxaac_set_cpu(x)) { fprintf(stderr, "--cpu %s: not available here\n", x); return 2; } }
         else if (!strcmp(a, "--cover")) {
